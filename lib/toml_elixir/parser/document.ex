@@ -191,7 +191,7 @@ defmodule TomlElixir.Parser.Document do
           {time_part, time_end} = take_value_token(state, pos + 1)
 
           if match?(<<_::binary-size(2), ?:, _::binary-size(2), _::binary>>, time_part) do
-            {token <> " " <> time_part, time_end}
+            {:binary.part(state.input, start, time_end - start), time_end}
           else
             {token, pos}
           end
@@ -383,9 +383,9 @@ defmodule TomlElixir.Parser.Document do
   end
 
   defp take_bare_key(%State{input: input}, pos) do
-    rest = :binary.part(input, pos, byte_size(input) - pos)
+    <<_::binary-size(^pos), rest::binary>> = input
     length = bare_key_length(rest, 0)
-    token = input |> :binary.part(pos, length) |> :binary.copy()
+    token = input |> :binary.part(pos, length) |> State.detach()
     {token, pos + length}
   end
 
@@ -397,7 +397,7 @@ defmodule TomlElixir.Parser.Document do
   defp bare_key_length(_, length), do: length
 
   defp take_value_token(%State{input: input}, pos) do
-    rest = :binary.part(input, pos, byte_size(input) - pos)
+    <<_::binary-size(^pos), rest::binary>> = input
     length = value_token_length(rest, 0)
     {:binary.part(input, pos, length), pos + length}
   end

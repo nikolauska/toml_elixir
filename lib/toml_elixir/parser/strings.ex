@@ -116,10 +116,8 @@ defmodule TomlElixir.Parser.Strings do
     {finish(acc), pos + to_consume}
   end
 
-  # Segments are sub-binaries of the whole document; copying keeps decoded values from
-  # holding the input binary alive.
   defp finish([]), do: ""
-  defp finish([segment]), do: :binary.copy(segment)
+  defp finish([segment]), do: State.detach(segment)
   defp finish(acc), do: acc |> Enum.reverse() |> IO.iodata_to_binary()
 
   defp parse_basic_escape(%State{} = state, pos, multiline?) do
@@ -257,7 +255,7 @@ defmodule TomlElixir.Parser.Strings do
   end
 
   defp take_basic_segment(%State{input: input}, pos) do
-    rest = :binary.part(input, pos, byte_size(input) - pos)
+    <<_::binary-size(^pos), rest::binary>> = input
     take_segment(input, pos, basic_segment_length(rest, 0))
   end
 
@@ -270,7 +268,7 @@ defmodule TomlElixir.Parser.Strings do
   defp basic_segment_length("", length), do: length
 
   defp take_literal_segment(%State{input: input}, pos) do
-    rest = :binary.part(input, pos, byte_size(input) - pos)
+    <<_::binary-size(^pos), rest::binary>> = input
     take_segment(input, pos, literal_segment_length(rest, 0))
   end
 

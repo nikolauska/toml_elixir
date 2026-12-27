@@ -14,6 +14,12 @@ defmodule TomlElixir.Parser.State do
     %__MODULE__{input: input, spec: spec}
   end
 
+  # Short slices already own their bytes. Only shared slices can keep the document alive.
+  @spec detach(binary) :: binary
+  def detach(slice) do
+    if :binary.referenced_byte_size(slice) > byte_size(slice), do: :binary.copy(slice), else: slice
+  end
+
   @spec eof?(t, pos) :: boolean
   def eof?(%__MODULE__{input: input}, pos) do
     pos >= byte_size(input)

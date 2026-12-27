@@ -18,6 +18,20 @@ defmodule TomlElixir.DecodeKeysTest do
   tags = [{ name = "t" }]
   """
 
+  test "decoded keys and strings do not retain the source document" do
+    for size <- [8, 128] do
+      key = String.duplicate("k", size)
+      value = String.duplicate("v", size)
+      source = "#{key} = ['#{value}', \"#{value}\"] # " <> String.duplicate("x", 4096)
+      assert [{decoded_key, [literal, basic]}] = Map.to_list(TomlElixir.decode!(source))
+      assert {decoded_key, literal, basic} == {key, value, value}
+
+      for binary <- [decoded_key, literal, basic] do
+        assert :binary.referenced_byte_size(binary) == byte_size(binary)
+      end
+    end
+  end
+
   test "keeps string keys by default" do
     assert %{"server" => %{"port" => 80}} = TomlElixir.decode!(@toml)
     assert TomlElixir.decode!(@toml, keys: :strings) == TomlElixir.decode!(@toml)
