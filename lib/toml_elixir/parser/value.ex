@@ -99,99 +99,81 @@ defmodule TomlElixir.Parser.Value do
     end
   end
 
-  # Datetime shapes are checked with binary patterns instead of regexes: this runs for
-  # every date-like token, and regex execution dominated its cost.
-  defp parse_datetime(<<date::binary-size(10), separator, rest::binary>>, spec) when separator in [?T, ?t, ?\s] do
-    case split_time(rest, spec) do
-      {:ok, time, ""} ->
-        with :ok <- validate_date(date),
-             {:ok, ndt} <- NaiveDateTime.from_iso8601(date <> "T" <> time) do
-          {:ok, ndt}
-        else
-          _ -> :error
-        end
-
-      {:ok, time, offset} ->
-        with {:ok, offset} <- normalize_offset(offset),
-             :ok <- validate_date(date),
-             {:ok, dt, _offset} <- DateTime.from_iso8601(date <> "T" <> time <> offset) do
-          {:ok, dt}
-        else
-          _ -> :error
-        end
-
-      :error ->
-        :error
-    end
-  end
-
-  defp parse_datetime(<<_::binary-size(4), ?-, _::binary-size(5)>> = token, _spec) do
-    case Date.from_iso8601(token) do
-      {:ok, date} -> {:ok, date}
-      _ -> :error
-    end
-  end
-
-  defp parse_datetime(token, spec) do
-    with {:ok, time, ""} <- split_time(token, spec),
-         {:ok, t} <- Time.from_iso8601(time) do
-      {:ok, t}
-    else
-      _ -> :error
-    end
-  end
-
   defguardp is_digit_pair(a, b) when a in ?0..?9 and b in ?0..?9
 
-  # Keep the original time bytes when they are already ISO 8601. Only omitted
-  # seconds and short TOML 1.0 fractions need a new representation.
-  defp split_time(<<h1, h2, ?:, m1, m2, ?:, s1, s2, rest::binary>> = time, spec)
-       when is_digit_pair(h1, h2) and is_digit_pair(m1, m2) and is_digit_pair(s1, s2) do
-    case rest do
-      "" ->
-        {:ok, time, ""}
+  defp pair(a, b), do: (a - ?0) * 10 + (b - ?0)
 
-      <<?., digit, tail::binary>> when digit in ?0..?9 ->
-        length = fraction_length(tail, 1)
-        <<base::binary-size(9 + ^length), offset::binary>> = time
+  # Construct calendar values from the fields already matched by the TOML grammar.
+  # The calendar constructors still validate dates and clock ranges.
+  defp parse_datetime(<<y1, y2, y3, y4, ?-, m1, m2, ?-, d1, d2, rest::binary>>, spec)
+       when is_digit_pair(y1, y2) and is_digit_pair(y3, y4) and is_digit_pair(m1, m2) and is_digit_pair(d1, d2) do
+    year = pair(y1, y2) * 100 + pair(y3, y4)
 
-        if spec == :"1.0.0" and length < 3 do
-          {:ok, base <> :binary.copy("0", 3 - length), offset}
-        else
-          {:ok, base, offset}
-        end
-
-      offset ->
-        {:ok, binary_part(time, 0, 8), offset}
+    case Date.new(year, pair(m1, m2), pair(d1, d2)) do
+      {:ok, date} -> date_suffix(rest, date, spec)
+      _ -> :error
     end
   end
 
-  defp split_time(<<h1, h2, ?:, m1, m2, offset::binary>>, :"1.1.0") when is_digit_pair(h1, h2) and is_digit_pair(m1, m2),
-    do: {:ok, <<h1, h2, ?:, m1, m2, ?:, ?0, ?0>>, offset}
+  defp parse_datetime(token, spec), do: parse_time(token, nil, spec)
 
-  defp split_time(_token, _spec), do: :error
+  defp date_suffix("", date, _spec), do: {:ok, date}
+  defp date_suffix(<<sep, time::binary>>, date, spec) when sep in [?T, ?t, ?\s], do: parse_time(time, date, spec)
+  defp date_suffix(_, _, _), do: :error
 
-  defp fraction_length(<<d, rest::binary>>, length) when d in ?0..?9, do: fraction_length(rest, length + 1)
-  defp fraction_length(_rest, length), do: length
+  defp parse_time(<<h1, h2, ?:, m1, m2, ?:, s1, s2, rest::binary>>, date, spec)
+       when is_digit_pair(h1, h2) and is_digit_pair(m1, m2) and is_digit_pair(s1, s2) do
+    {fraction, offset} =
+      case rest do
+        <<?., digit, tail::binary>> when digit in ?0..?9 -> fraction(tail, digit - ?0, 1, spec)
+        _ -> {{0, 0}, rest}
+      end
 
-  defp normalize_offset("-00:00"), do: {:ok, "Z"}
-  defp normalize_offset(offset) when offset in ["Z", "z"], do: {:ok, "Z"}
+    finish_time(Time.new(pair(h1, h2), pair(m1, m2), pair(s1, s2), fraction), date, offset)
+  end
 
-  defp normalize_offset(<<sign, h1, h2, ?:, m1, m2>> = offset)
+  defp parse_time(<<h1, h2, ?:, m1, m2, offset::binary>>, date, :"1.1.0")
+       when is_digit_pair(h1, h2) and is_digit_pair(m1, m2) do
+    finish_time(Time.new(pair(h1, h2), pair(m1, m2), 0), date, offset)
+  end
+
+  defp parse_time(_, _, _), do: :error
+
+  # Elixir stores at most six fractional digits. Consume any remaining digits
+  # without growing the integer, and preserve the existing TOML 1.0 padding.
+  defp fraction(<<d, rest::binary>>, value, precision, spec) when d in ?0..?9 and precision < 6,
+    do: fraction(rest, value * 10 + (d - ?0), precision + 1, spec)
+
+  defp fraction(<<d, rest::binary>>, value, 6, spec) when d in ?0..?9, do: fraction(rest, value, 6, spec)
+
+  defp fraction(offset, value, precision, spec) do
+    micros = value * elem({1_000_000, 100_000, 10_000, 1000, 100, 10, 1}, precision)
+    precision = if spec == :"1.0.0", do: max(3, precision), else: precision
+    {{micros, precision}, offset}
+  end
+
+  defp finish_time({:ok, time}, nil, ""), do: {:ok, time}
+  defp finish_time({:ok, _}, nil, _offset), do: :error
+  defp finish_time({:ok, time}, date, ""), do: NaiveDateTime.new(date, time)
+  defp finish_time({:ok, time}, date, zone) when zone in ["Z", "z"], do: DateTime.new(date, time, "Etc/UTC")
+
+  defp finish_time({:ok, time}, date, <<sign, h1, h2, ?:, m1, m2>>)
        when sign in [?+, ?-] and is_digit_pair(h1, h2) and is_digit_pair(m1, m2) do
-    {:ok, offset}
+    hours = pair(h1, h2)
+    minutes = pair(m1, m2)
+
+    if hours < 24 and minutes < 60 do
+      # The offset describes local time relative to UTC, so undo it for the result.
+      seconds = (hours * 60 + minutes) * if(sign == ?+, do: -60, else: 60)
+      {since_midnight, _} = Time.to_seconds_after_midnight(time)
+      local = Date.to_gregorian_days(date) * 86_400 + since_midnight
+      {:ok, DateTime.from_gregorian_seconds(local + seconds, time.microsecond)}
+    else
+      :error
+    end
   end
 
-  defp normalize_offset(_offset), do: :error
-
-  defp validate_date(<<y1, y2, y3, y4, ?-, m1, m2, ?-, d1, d2>>)
-       when is_digit_pair(y1, y2) and is_digit_pair(y3, y4) and is_digit_pair(m1, m2) and is_digit_pair(d1, d2) do
-    year = (y1 - ?0) * 1000 + (y2 - ?0) * 100 + (y3 - ?0) * 10 + (y4 - ?0)
-
-    if Calendar.ISO.valid_date?(year, (m1 - ?0) * 10 + (m2 - ?0), (d1 - ?0) * 10 + (d2 - ?0)), do: :ok, else: :error
-  end
-
-  defp validate_date(_date), do: :error
+  defp finish_time(_, _, _), do: :error
 
   defp integer_digits(digits) do
     case :binary.match(digits, "_") do
