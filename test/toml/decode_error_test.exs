@@ -12,6 +12,12 @@ defmodule TomlElixir.DecodeErrorTest do
     assert location("a = 1\nb = nope") == {"Invalid value nope", 2, 5, 10}
   end
 
+  test "reports the entire malformed number at its first byte" do
+    for token <- ["0_1", "1._2", "1.2_e3", "1e+_2", "1e2e3", "1e400", "+0x1", "0b102"] do
+      assert location("x = [0, #{token}]") == {"Invalid value #{token}", 1, 9, 8}
+    end
+  end
+
   test "reports the statement start for builder errors" do
     assert location("port = 1\nport = 2") == {"Duplicate key port", 2, 1, 9}
     assert location("a = 1\n[a]") == {"Table a conflicts with existing value", 2, 1, 6}

@@ -15,180 +15,105 @@ defmodule TomlElixir.Parser.Value do
     end
   end
 
+  defp parse_number_or_datetime(<<"0x", digits::binary>> = token, _spec), do: integer(token, digits, 16)
+  defp parse_number_or_datetime(<<"0o", digits::binary>> = token, _spec), do: integer(token, digits, 8)
+  defp parse_number_or_datetime(<<"0b", digits::binary>> = token, _spec), do: integer(token, digits, 2)
+
   defp parse_number_or_datetime(token, spec) do
-    if plain_decimal?(token) do
-      # Plain decimal integers are the most common scalar and already in the form
-      # `binary_to_integer/1` accepts, so the general number and datetime checks are skipped.
-      :erlang.binary_to_integer(token)
-    else
-      parse_non_decimal(token, spec)
+    case decimal_kind(token) do
+      :integer -> :erlang.binary_to_integer(token)
+      :float -> float_value(token, token)
+      :exponent -> exponent_value(token, token)
+      {:separated, kind} -> separated_value(token, kind)
+      :other -> datetime_or_special(token, spec)
     end
   end
 
-  defp parse_non_decimal(token, spec) do
-    datetime = if datetime_candidate?(token), do: parse_datetime(token, spec), else: :error
+  # Classify and validate the decimal in one pass so ordinary numbers can go
+  # directly to the runtime without allocating cleaned copies or digit strings.
+  defp decimal_kind(<<sign, rest::binary>>) when sign in [?+, ?-], do: unsigned_kind(rest)
+  defp decimal_kind(token), do: unsigned_kind(token)
 
-    case datetime do
-      {:ok, value} ->
-        value
+  defp unsigned_kind(<<?0, rest::binary>>), do: decimal_suffix(rest, :integer, false)
+  defp unsigned_kind(<<digit, rest::binary>>) when digit in ?1..?9, do: digits(rest, :integer, false)
+  defp unsigned_kind(_), do: :other
 
-      :error ->
-        float = if float_candidate?(token), do: parse_float(token, spec), else: :error
+  defp digits(<<digit, rest::binary>>, kind, separated?) when digit in ?0..?9, do: digits(rest, kind, separated?)
+  defp digits(<<?_, digit, rest::binary>>, kind, _) when digit in ?0..?9, do: digits(rest, kind, true)
+  defp digits(rest, kind, separated?), do: decimal_suffix(rest, kind, separated?)
 
-        case float do
-          {:ok, value} ->
-            value
+  defp decimal_suffix(<<?., digit, rest::binary>>, :integer, separated?) when digit in ?0..?9,
+    do: digits(rest, :float, separated?)
 
-          :error ->
-            case parse_integer(token) do
-              {:ok, value} -> value
-              :error -> Error.raise("Invalid value #{token}")
-            end
-        end
+  defp decimal_suffix(<<e, rest::binary>>, kind, separated?) when e in [?e, ?E] and kind in [:integer, :float] do
+    # Erlang needs an explicit fraction before an exponent, even for forms like 1e3.
+    result = if kind == :integer, do: :exponent, else: :fraction_exponent
+
+    case rest do
+      <<sign, digit, tail::binary>> when sign in [?+, ?-] and digit in ?0..?9 -> digits(tail, result, separated?)
+      <<digit, tail::binary>> when digit in ?0..?9 -> digits(tail, result, separated?)
+      _ -> :other
     end
   end
 
-  # Matches `[+-]?(0|[1-9][0-9]*)`. The checks below use `:binary.at/2` because they run
-  # for every scalar token and, unlike binary matching, it does not allocate.
-  defp plain_decimal?(token) do
-    start = if byte_size(token) > 0 and :binary.at(token, 0) in [?+, ?-], do: 1, else: 0
-    digits = byte_size(token) - start
+  defp decimal_suffix("", :fraction_exponent, separated?), do: decimal_suffix("", :float, separated?)
+  defp decimal_suffix("", kind, true), do: {:separated, kind}
+  defp decimal_suffix("", kind, false), do: kind
+  defp decimal_suffix(_, _, _), do: :other
 
-    digits > 0 and (digits == 1 or :binary.at(token, start) != ?0) and all_digits?(token, start)
-  end
+  defp separated_value(token, kind) do
+    number = String.replace(token, "_", "")
 
-  defp all_digits?(token, index) when index < byte_size(token) do
-    :binary.at(token, index) in ?0..?9 and all_digits?(token, index + 1)
-  end
-
-  defp all_digits?(_token, _index), do: true
-
-  defp float_candidate?(token) when token in ["inf", "+inf", "-inf", "nan", "+nan", "-nan"], do: true
-  defp float_candidate?(token), do: float_marker?(token, 0)
-
-  defp float_marker?(token, index) when index < byte_size(token) do
-    :binary.at(token, index) in [?., ?e, ?E] or float_marker?(token, index + 1)
-  end
-
-  defp float_marker?(_token, _index), do: false
-
-  defp datetime_candidate?(token) do
-    (byte_size(token) > 4 and :binary.at(token, 4) == ?-) or (byte_size(token) > 2 and :binary.at(token, 2) == ?:)
-  end
-
-  defp parse_integer(token) do
-    {sign, rest} =
-      case token do
-        <<sign, rest::binary>> when sign in [?-, ?+] -> {sign, rest}
-        _ -> {nil, token}
-      end
-
-    {base, digits} =
-      case rest do
-        <<"0x", digits::binary>> -> {16, digits}
-        <<"0o", digits::binary>> -> {8, digits}
-        <<"0b", digits::binary>> -> {2, digits}
-        _ -> {10, rest}
-      end
-
-    if sign != nil and base != 10 do
-      :error
-    else
-      with {:ok, digits} <- integer_digits(digits),
-           :ok <- validate_digits(digits, base),
-           :ok <- validate_leading_zero(digits, base),
-           false <- digits == "" do
-        int = :erlang.binary_to_integer(digits, base)
-        value = if sign == ?-, do: -int, else: int
-        {:ok, value}
-      else
-        _ -> :error
-      end
+    case kind do
+      :integer -> :erlang.binary_to_integer(number)
+      :float -> float_value(token, number)
+      :exponent -> exponent_value(token, number)
     end
   end
 
-  defp parse_float(token, spec) do
-    case parse_special_float(token) do
-      {:ok, value} -> {:ok, value}
-      :error -> parse_standard_float(token, spec)
-    end
-  end
+  defp exponent_value(token, number), do: float_value(token, number |> :binary.split(["e", "E"]) |> Enum.join(".0e"))
 
-  defp parse_special_float(token) do
-    case token do
-      "inf" -> {:ok, :infinity}
-      "+inf" -> {:ok, :infinity}
-      "-inf" -> {:ok, :neg_infinity}
-      "nan" -> {:ok, :nan}
-      "+nan" -> {:ok, :nan}
-      "-nan" -> {:ok, :nan}
-      _ -> :error
-    end
-  end
-
-  defp parse_standard_float(token, _spec) do
-    if valid_float?(token) do
-      token |> remove_underscores() |> to_float()
-    else
-      :error
-    end
-  end
-
-  # The grammar check above leaves only forms `:erlang.binary_to_float/1` understands,
-  # except that it needs a fraction before any exponent.
-  defp to_float(number) do
-    number =
-      case :binary.match(number, ".") do
-        :nomatch -> number |> :binary.split(["e", "E"]) |> Enum.join(".0e")
-        _ -> number
-      end
-
-    {:ok, :erlang.binary_to_float(number)}
+  defp float_value(token, number) do
+    :erlang.binary_to_float(number)
   rescue
-    # Out-of-range exponents such as `1e400` are rejected like other invalid values.
-    ArgumentError -> :error
+    ArgumentError -> Error.raise("Invalid value #{token}")
   end
 
-  # Hand-written form of
-  # `\A[+-]?(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?\z`,
-  # avoiding regex execution for every float token.
-  defp valid_float?(<<sign, rest::binary>>) when sign in [?+, ?-], do: valid_unsigned_float?(rest)
-  defp valid_float?(token), do: valid_unsigned_float?(token)
+  defp integer(token, digits, base) do
+    with {:ok, digits} when digits != "" <- integer_digits(digits),
+         :ok <- validate_digits(digits, base) do
+      :erlang.binary_to_integer(digits, base)
+    else
+      _ -> Error.raise("Invalid value #{token}")
+    end
+  end
 
-  defp valid_unsigned_float?(<<?0, rest::binary>>), do: valid_fraction?(rest)
-  defp valid_unsigned_float?(<<digit, rest::binary>>) when digit in ?1..?9, do: rest |> digit_tail() |> valid_fraction?()
-  defp valid_unsigned_float?(_token), do: false
+  defp datetime_or_special(token, _spec) when token in ["inf", "+inf"], do: :infinity
+  defp datetime_or_special("-inf", _spec), do: :neg_infinity
+  defp datetime_or_special(token, _spec) when token in ["nan", "+nan", "-nan"], do: :nan
 
-  defp valid_fraction?(<<?., digit, rest::binary>>) when digit in ?0..?9, do: rest |> digit_tail() |> valid_exponent?()
-  defp valid_fraction?(rest), do: valid_exponent?(rest)
-
-  defp valid_exponent?(<<e, sign, digit, rest::binary>>) when e in [?e, ?E] and sign in [?+, ?-] and digit in ?0..?9,
-    do: digit_tail(rest) == ""
-
-  defp valid_exponent?(<<e, digit, rest::binary>>) when e in [?e, ?E] and digit in ?0..?9, do: digit_tail(rest) == ""
-  defp valid_exponent?(rest), do: rest == ""
-
-  defp digit_tail(<<?_, digit, rest::binary>>) when digit in ?0..?9, do: digit_tail(rest)
-  defp digit_tail(<<digit, rest::binary>>) when digit in ?0..?9, do: digit_tail(rest)
-  defp digit_tail(rest), do: rest
+  defp datetime_or_special(token, spec) do
+    case parse_datetime(token, spec) do
+      {:ok, value} -> value
+      :error -> Error.raise("Invalid value #{token}")
+    end
+  end
 
   # Datetime shapes are checked with binary patterns instead of regexes: this runs for
   # every date-like token, and regex execution dominated its cost.
   defp parse_datetime(<<date::binary-size(10), separator, rest::binary>>, spec) when separator in [?T, ?t, ?\s] do
     case split_time(rest, spec) do
-      {:ok, hour, minute, second, fraction, ""} ->
+      {:ok, time, ""} ->
         with :ok <- validate_date(date),
-             {:ok, time} <- normalize_time(hour, minute, second, fraction, spec),
              {:ok, ndt} <- NaiveDateTime.from_iso8601(date <> "T" <> time) do
           {:ok, ndt}
         else
           _ -> :error
         end
 
-      {:ok, hour, minute, second, fraction, offset} ->
+      {:ok, time, offset} ->
         with {:ok, offset} <- normalize_offset(offset),
              :ok <- validate_date(date),
-             {:ok, time} <- normalize_time(hour, minute, second, fraction, spec),
              {:ok, dt, _offset} <- DateTime.from_iso8601(date <> "T" <> time <> offset) do
           {:ok, dt}
         else
@@ -208,8 +133,7 @@ defmodule TomlElixir.Parser.Value do
   end
 
   defp parse_datetime(token, spec) do
-    with {:ok, hour, minute, second, fraction, ""} <- split_time(token, spec),
-         {:ok, time} <- normalize_time(hour, minute, second, fraction, spec),
+    with {:ok, time, ""} <- split_time(token, spec),
          {:ok, t} <- Time.from_iso8601(time) do
       {:ok, t}
     else
@@ -217,96 +141,57 @@ defmodule TomlElixir.Parser.Value do
     end
   end
 
-  # Splits `HH:MM[:SS[.fraction]]` (seconds required by TOML 1.0.0) from whatever follows it.
-  defp split_time(<<h1, h2, ?:, m1, m2, rest::binary>>, spec)
-       when h1 in ?0..?9 and h2 in ?0..?9 and m1 in ?0..?9 and m2 in ?0..?9 do
+  defguardp is_digit_pair(a, b) when a in ?0..?9 and b in ?0..?9
+
+  # Keep the original time bytes when they are already ISO 8601. Only omitted
+  # seconds and short TOML 1.0 fractions need a new representation.
+  defp split_time(<<h1, h2, ?:, m1, m2, ?:, s1, s2, rest::binary>> = time, spec)
+       when is_digit_pair(h1, h2) and is_digit_pair(m1, m2) and is_digit_pair(s1, s2) do
     case rest do
-      <<?:, s1, s2, rest::binary>> when s1 in ?0..?9 and s2 in ?0..?9 ->
-        split_fraction(<<h1, h2>>, <<m1, m2>>, <<s1, s2>>, rest)
+      "" ->
+        {:ok, time, ""}
 
-      _ when spec == :"1.1.0" ->
-        {:ok, <<h1, h2>>, <<m1, m2>>, "00", "", rest}
+      <<?., digit, tail::binary>> when digit in ?0..?9 ->
+        length = fraction_length(tail, 1)
+        <<base::binary-size(9 + ^length), offset::binary>> = time
 
-      _ ->
-        :error
+        if spec == :"1.0.0" and length < 3 do
+          {:ok, base <> :binary.copy("0", 3 - length), offset}
+        else
+          {:ok, base, offset}
+        end
+
+      offset ->
+        {:ok, binary_part(time, 0, 8), offset}
     end
   end
+
+  defp split_time(<<h1, h2, ?:, m1, m2, offset::binary>>, :"1.1.0") when is_digit_pair(h1, h2) and is_digit_pair(m1, m2),
+    do: {:ok, <<h1, h2, ?:, m1, m2, ?:, ?0, ?0>>, offset}
 
   defp split_time(_token, _spec), do: :error
 
-  defp split_fraction(hour, minute, second, <<?., digits_and_rest::binary>> = rest) do
-    case fraction_length(digits_and_rest, 0) do
-      0 ->
-        {:ok, hour, minute, second, "", rest}
-
-      length ->
-        <<fraction::binary-size(^length), rest::binary>> = digits_and_rest
-        {:ok, hour, minute, second, fraction, rest}
-    end
-  end
-
-  defp split_fraction(hour, minute, second, rest), do: {:ok, hour, minute, second, "", rest}
-
   defp fraction_length(<<d, rest::binary>>, length) when d in ?0..?9, do: fraction_length(rest, length + 1)
   defp fraction_length(_rest, length), do: length
-
-  defp normalize_time(hour, minute, second, fraction, spec) do
-    with :ok <- validate_time(hour, minute, second) do
-      base_time = hour <> ":" <> minute <> ":" <> second
-
-      cond do
-        fraction == "" -> {:ok, base_time}
-        spec == :"1.0.0" -> {:ok, base_time <> "." <> String.pad_trailing(fraction, 3, "0")}
-        true -> {:ok, base_time <> "." <> fraction}
-      end
-    end
-  end
 
   defp normalize_offset("-00:00"), do: {:ok, "Z"}
   defp normalize_offset(offset) when offset in ["Z", "z"], do: {:ok, "Z"}
 
   defp normalize_offset(<<sign, h1, h2, ?:, m1, m2>> = offset)
-       when sign in [?+, ?-] and h1 in ?0..?9 and h2 in ?0..?9 and m1 in ?0..?9 and m2 in ?0..?9 do
+       when sign in [?+, ?-] and is_digit_pair(h1, h2) and is_digit_pair(m1, m2) do
     {:ok, offset}
   end
 
   defp normalize_offset(_offset), do: :error
 
-  defp remove_underscores(value) do
-    if :binary.match(value, "_") == :nomatch, do: value, else: String.replace(value, "_", "")
-  end
-
   defp validate_date(<<y1, y2, y3, y4, ?-, m1, m2, ?-, d1, d2>>)
-       when y1 in ?0..?9 and y2 in ?0..?9 and y3 in ?0..?9 and y4 in ?0..?9 and m1 in ?0..?9 and m2 in ?0..?9 and
-              d1 in ?0..?9 and d2 in ?0..?9 do
+       when is_digit_pair(y1, y2) and is_digit_pair(y3, y4) and is_digit_pair(m1, m2) and is_digit_pair(d1, d2) do
     year = (y1 - ?0) * 1000 + (y2 - ?0) * 100 + (y3 - ?0) * 10 + (y4 - ?0)
 
-    case Date.new(year, (m1 - ?0) * 10 + (m2 - ?0), (d1 - ?0) * 10 + (d2 - ?0)) do
-      {:ok, _date} -> :ok
-      _ -> :error
-    end
+    if Calendar.ISO.valid_date?(year, (m1 - ?0) * 10 + (m2 - ?0), (d1 - ?0) * 10 + (d2 - ?0)), do: :ok, else: :error
   end
 
   defp validate_date(_date), do: :error
-
-  # Callers only pass two-digit ASCII fields, so plain arithmetic replaces integer parsing.
-  defp validate_time(<<h1, h2>>, <<m1, m2>>, <<s1, s2>>) do
-    hour = (h1 - ?0) * 10 + (h2 - ?0)
-    minute = (m1 - ?0) * 10 + (m2 - ?0)
-    second = (s1 - ?0) * 10 + (s2 - ?0)
-
-    if hour <= 23 and minute <= 59 and second <= 60, do: :ok, else: :error
-  end
-
-  defp validate_leading_zero(digits, 10) do
-    if byte_size(digits) > 1 and String.starts_with?(digits, "0") do
-      :error
-    else
-      :ok
-    end
-  end
-
-  defp validate_leading_zero(_digits, _base), do: :ok
 
   defp integer_digits(digits) do
     case :binary.match(digits, "_") do
