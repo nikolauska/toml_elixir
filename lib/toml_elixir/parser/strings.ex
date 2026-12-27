@@ -4,116 +4,93 @@ defmodule TomlElixir.Parser.Strings do
   alias TomlElixir.Parser.Error
   alias TomlElixir.Parser.State
 
-  @spec parse_basic(State.t(), State.pos(), boolean) :: {binary, State.pos()}
-  def parse_basic(%State{} = state, pos, multiline?) do
-    pos =
-      if multiline? do
-        ensure_prefix!(state, pos, "\"\"\"")
-        trim_initial_newline(state, pos + 3)
-      else
-        ensure_prefix!(state, pos, "\"")
-        pos + 1
-      end
+  # The caller already matched the first quote. Only the next two bytes can
+  # distinguish a multiline delimiter from an ordinary string.
+  @spec parse(State.t(), State.pos(), ?" | ?', :key | :value) :: {State.pos(), binary}
+  def parse(state, pos, quote, context) do
+    multiline? = State.peek_byte(state, pos + 1) == quote and State.peek_byte(state, pos + 2) == quote
 
-    parse_basic_content(state, pos, multiline?, [])
+    if multiline? and context == :key do
+      Error.raise("Multiline strings are not allowed in keys", pos)
+    end
+
+    start = if multiline?, do: trim_initial_newline(state, pos + 3), else: pos + 1
+    content(state, start, quote, multiline?, [])
   end
 
-  @spec parse_literal(State.t(), State.pos(), boolean) :: {binary, State.pos()}
-  def parse_literal(%State{} = state, pos, multiline?) do
-    pos =
-      if multiline? do
-        ensure_prefix!(state, pos, "'''")
-        trim_initial_newline(state, pos + 3)
-      else
-        ensure_prefix!(state, pos, "'")
-        pos + 1
-      end
+  defp content(%State{input: input} = state, start, quote, multiline?, acc) do
+    <<_::binary-size(^start), rest::binary>> = input
+    pos = if quote == ?", do: scan_basic(rest, start), else: scan_literal(rest, start)
+    char = State.peek_byte(state, pos)
 
-    parse_literal_content(state, pos, multiline?, [])
-  end
-
-  defp parse_basic_content(%State{} = state, pos, multiline?, acc) do
-    cond do
-      State.eof?(state, pos) ->
-        Error.raise("Unterminated string", pos)
-
-      multiline? and State.peek_byte(state, pos) == ?\" ->
-        case count_quote_run(state, pos, ?\", 0) do
-          count when count >= 3 -> close_multiline(pos, count, "\"", acc)
-          _count -> parse_basic_content(state, pos + 1, multiline?, ["\"" | acc])
-        end
-
-      not multiline? and State.peek_byte(state, pos) == ?\" ->
-        {finish(acc), pos + 1}
-
-      segment = take_basic_segment(state, pos) ->
-        parse_basic_content(state, pos + byte_size(segment), multiline?, [segment | acc])
-
-      true ->
-        # Segments stop only at ASCII delimiters and control bytes, so one byte is the
-        # whole character here.
-        case State.peek_byte(state, pos) do
-          ?\n when multiline? ->
-            parse_basic_content(state, pos + 1, multiline?, ["\n" | acc])
-
-          ?\r when multiline? ->
-            parse_basic_content(state, crlf_end(state, pos), multiline?, ["\n" | acc])
-
-          newline when newline in [?\n, ?\r] ->
-            Error.raise("Newline in basic string", pos)
-
-          ?\\ ->
-            {segment, pos} = parse_basic_escape(state, pos + 1, multiline?)
-            parse_basic_content(state, pos, multiline?, [segment | acc])
-
-          _control ->
-            Error.raise("Control character in string", pos)
-        end
+    # A plain string needs just one slice. Only escapes and multiline strings
+    # require an accumulator to join separate pieces.
+    if char == quote and not multiline? and acc == [] do
+      {pos + 1, input |> binary_part(start, pos - start) |> State.detach()}
+    else
+      acc = if start == pos, do: acc, else: [binary_part(input, start, pos - start) | acc]
+      delimiter(char, state, pos, quote, multiline?, acc)
     end
   end
 
-  defp parse_literal_content(%State{} = state, pos, multiline?, acc) do
-    cond do
-      State.eof?(state, pos) ->
-        Error.raise("Unterminated literal string", pos)
+  defguardp is_control(char) when char <= 0x08 or char in 0x0A..0x1F
 
-      multiline? and State.peek_byte(state, pos) == ?' ->
-        case count_quote_run(state, pos, ?', 0) do
-          count when count >= 3 -> close_multiline(pos, count, "'", acc)
-          _count -> parse_literal_content(state, pos + 1, multiline?, ["'" | acc])
-        end
+  # Matching four ordinary bytes per step reduces loop overhead on long strings.
+  # The single-byte clauses handle short tails, tabs, and delimiter boundaries.
+  defguardp plain_basic(char) when char >= 0x20 and char not in [?", ?\\, 0x7F]
 
-      not multiline? and State.peek_byte(state, pos) == ?' ->
-        {finish(acc), pos + 1}
+  defp scan_basic(<<a, b, c, d, rest::binary>>, pos)
+       when plain_basic(a) and plain_basic(b) and plain_basic(c) and plain_basic(d), do: scan_basic(rest, pos + 4)
 
-      segment = take_literal_segment(state, pos) ->
-        parse_literal_content(state, pos + byte_size(segment), multiline?, [segment | acc])
+  defp scan_basic(<<char, _::binary>>, pos) when is_control(char) or char in [?", ?\\, 0x7F], do: pos
+  defp scan_basic(<<_, rest::binary>>, pos), do: scan_basic(rest, pos + 1)
+  defp scan_basic("", pos), do: pos
 
-      true ->
-        # Segments stop only at ASCII delimiters and control bytes, so one byte is the
-        # whole character here.
-        case State.peek_byte(state, pos) do
-          ?\n when multiline? ->
-            parse_literal_content(state, pos + 1, multiline?, ["\n" | acc])
+  defguardp plain_literal(char) when char >= 0x20 and char not in [?', 0x7F]
 
-          ?\r when multiline? ->
-            parse_literal_content(state, crlf_end(state, pos), multiline?, ["\n" | acc])
+  defp scan_literal(<<a, b, c, d, rest::binary>>, pos)
+       when plain_literal(a) and plain_literal(b) and plain_literal(c) and plain_literal(d),
+       do: scan_literal(rest, pos + 4)
 
-          newline when newline in [?\n, ?\r] ->
-            Error.raise("Newline in literal string", pos)
+  defp scan_literal(<<char, _::binary>>, pos) when is_control(char) or char in [?', 0x7F], do: pos
+  defp scan_literal(<<_, rest::binary>>, pos), do: scan_literal(rest, pos + 1)
+  defp scan_literal("", pos), do: pos
 
-          _control ->
-            Error.raise("Control character in literal string", pos)
-        end
+  defp delimiter(quote, _state, pos, quote, false, acc), do: {pos + 1, finish(acc)}
+
+  defp delimiter(quote, state, pos, quote, true, acc) do
+    case count_quote_run(state, pos, quote, 0) do
+      count when count >= 3 -> close_multiline(pos, count, <<quote>>, acc)
+      _ -> content(state, pos + 1, quote, true, [<<quote>> | acc])
     end
   end
+
+  defp delimiter(?\\, state, pos, ?", multiline?, acc) do
+    {segment, pos} = parse_basic_escape(state, pos + 1, multiline?)
+    content(state, pos, ?", multiline?, [segment | acc])
+  end
+
+  defp delimiter(char, state, pos, quote, true, acc) when char in [?\r, ?\n] do
+    next = if char == ?\r, do: crlf_end(state, pos), else: pos + 1
+    content(state, next, quote, true, ["\n" | acc])
+  end
+
+  defp delimiter(nil, _, pos, ?", _, _), do: Error.raise("Unterminated string", pos)
+  defp delimiter(nil, _, pos, ?', _, _), do: Error.raise("Unterminated literal string", pos)
+
+  defp delimiter(char, _, pos, quote, _, _) when char in [?\r, ?\n] do
+    if quote == ?", do: Error.raise("Newline in basic string", pos), else: Error.raise("Newline in literal string", pos)
+  end
+
+  defp delimiter(_, _, pos, ?', _, _), do: Error.raise("Control character in literal string", pos)
+  defp delimiter(_, _, pos, ?", _, _), do: Error.raise("Control character in string", pos)
 
   # Up to two quotes directly before the closing delimiter belong to the content.
   defp close_multiline(pos, count, quote, acc) do
     to_consume = if count >= 6, do: 3, else: count
     extra = to_consume - 3
     acc = if extra > 0, do: [String.duplicate(quote, extra) | acc], else: acc
-    {finish(acc), pos + to_consume}
+    {pos + to_consume, finish(acc)}
   end
 
   defp finish([]), do: ""
@@ -245,41 +222,6 @@ defmodule TomlElixir.Parser.Strings do
       Error.raise("Bare carriage return", pos)
     end
   end
-
-  defp ensure_prefix!(%State{} = state, pos, prefix) do
-    if State.peek_prefix?(state, pos, prefix) do
-      :ok
-    else
-      Error.raise("Unexpected string delimiter", pos)
-    end
-  end
-
-  defp take_basic_segment(%State{input: input}, pos) do
-    <<_::binary-size(^pos), rest::binary>> = input
-    take_segment(input, pos, basic_segment_length(rest, 0))
-  end
-
-  defp basic_segment_length(<<char, _::binary>>, length)
-       when char <= 0x08 or char in 0x0A..0x1F or char in [?\", ?\\, 0x7F] do
-    length
-  end
-
-  defp basic_segment_length(<<_, rest::binary>>, length), do: basic_segment_length(rest, length + 1)
-  defp basic_segment_length("", length), do: length
-
-  defp take_literal_segment(%State{input: input}, pos) do
-    <<_::binary-size(^pos), rest::binary>> = input
-    take_segment(input, pos, literal_segment_length(rest, 0))
-  end
-
-  defp literal_segment_length(<<char, _::binary>>, length) when char <= 0x08 or char in 0x0A..0x1F or char in [?', 0x7F],
-    do: length
-
-  defp literal_segment_length(<<_, rest::binary>>, length), do: literal_segment_length(rest, length + 1)
-  defp literal_segment_length("", length), do: length
-
-  defp take_segment(_input, _pos, 0), do: nil
-  defp take_segment(input, pos, length), do: :binary.part(input, pos, length)
 
   defp invalid_codepoint?(codepoint) do
     codepoint > 0x10FFFF or (codepoint >= 0xD800 and codepoint <= 0xDFFF)

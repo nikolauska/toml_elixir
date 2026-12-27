@@ -126,20 +126,8 @@ defmodule TomlElixir.Parser.Document do
     pos = skip_spaces(state, pos)
 
     case State.peek_byte(state, pos) do
-      ?" ->
-        if State.peek_prefix?(state, pos, "\"\"\"") do
-          Error.raise("Multiline strings are not allowed in keys", pos)
-        end
-
-        {value, pos} = Strings.parse_basic(state, pos, false)
-        parse_key_tail(state, pos, [value | parts])
-
-      ?' ->
-        if State.peek_prefix?(state, pos, "'''") do
-          Error.raise("Multiline strings are not allowed in keys", pos)
-        end
-
-        {value, pos} = Strings.parse_literal(state, pos, false)
+      quote when quote in [?", ?'] ->
+        {pos, value} = Strings.parse(state, pos, quote, :key)
         parse_key_tail(state, pos, [value | parts])
 
       _ ->
@@ -156,13 +144,8 @@ defmodule TomlElixir.Parser.Document do
 
   defp parse_value(%State{} = state, pos) do
     case State.peek_byte(state, pos) do
-      ?" ->
-        {value, pos} = Strings.parse_basic(state, pos, State.peek_prefix?(state, pos, "\"\"\""))
-        {pos, value}
-
-      ?' ->
-        {value, pos} = Strings.parse_literal(state, pos, State.peek_prefix?(state, pos, "'''"))
-        {pos, value}
+      quote when quote in [?", ?'] ->
+        Strings.parse(state, pos, quote, :value)
 
       ?[ ->
         parse_array(state, pos)

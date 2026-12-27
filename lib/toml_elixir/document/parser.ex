@@ -88,17 +88,19 @@ defmodule TomlElixir.Document.Parser do
 
   defp value(%State{} = state, pos) do
     case State.peek_byte(state, pos) do
-      ?" -> string(state, pos, &Strings.parse_basic/3, "\"\"\"")
-      ?' -> string(state, pos, &Strings.parse_literal/3, "'''")
-      ?[ -> members(state, pos + 1, ?], &array_member/3, :array)
-      ?{ -> members(state, pos + 1, ?}, &inline_member/3, :inline_table)
-      _ -> scalar(state, pos)
-    end
-  end
+      quote when quote in [?", ?'] ->
+        {value_end, _value} = Strings.parse(state, pos, quote, :value)
+        {{:raw, slice(state, pos, value_end)}, value_end}
 
-  defp string(%State{} = state, pos, parse, multiline_quote) do
-    {_value, value_end} = parse.(state, pos, State.peek_prefix?(state, pos, multiline_quote))
-    {{:raw, slice(state, pos, value_end)}, value_end}
+      ?[ ->
+        members(state, pos + 1, ?], &array_member/3, :array)
+
+      ?{ ->
+        members(state, pos + 1, ?}, &inline_member/3, :inline_table)
+
+      _ ->
+        scalar(state, pos)
+    end
   end
 
   defp scalar(%State{} = state, pos) do

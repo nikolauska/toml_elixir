@@ -8,6 +8,11 @@ defmodule TomlElixir.DecodeErrorTest do
     {error.reason, error.line, error.column, error.offset}
   end
 
+  test "distinguishes control characters in basic and literal strings" do
+    assert location("a = \"x\0\"") == {"Control character in string", 1, 7, 6}
+    assert location("a = 'x\0'") == {"Control character in literal string", 1, 7, 6}
+  end
+
   test "reports the position of an invalid scalar" do
     assert location("a = 1\nb = nope") == {"Invalid value nope", 2, 5, 10}
   end
