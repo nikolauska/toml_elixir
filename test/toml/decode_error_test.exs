@@ -18,6 +18,15 @@ defmodule TomlElixir.DecodeErrorTest do
     end
   end
 
+  test "reports the missing segment after a dotted key" do
+    assert location(~s(a . "b" .  = 1)) == {"Invalid key", 1, 12, 11}
+  end
+
+  test "includes a space-separated time in an invalid datetime but stops at a comment" do
+    token = "2024-01-01 25:00:00"
+    assert location("x = #{token}# comment") == {"Invalid value #{token}", 1, 5, 4}
+  end
+
   test "reports the statement start for builder errors" do
     assert location("port = 1\nport = 2") == {"Duplicate key port", 2, 1, 9}
     assert location("a = 1\n[a]") == {"Table a conflicts with existing value", 2, 1, 6}

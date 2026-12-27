@@ -62,7 +62,6 @@ defmodule TomlElixir.Parser.Document do
       parse_document(state, stop, builder, items)
     else
       {pos, key} = parse_key(state, pos)
-      pos = skip_spaces(state, pos)
       pos = expect_char(state, pos, ?=)
       pos = skip_spaces(state, pos)
       value_start = pos
@@ -91,16 +90,12 @@ defmodule TomlElixir.Parser.Document do
   defp parse_table_header(%State{} = state, pos) do
     cond do
       State.peek_prefix?(state, pos, "[[") ->
-        pos = skip_spaces(state, pos + 2)
-        {pos, path} = parse_key(state, pos)
-        pos = skip_spaces(state, pos)
+        {pos, path} = parse_key(state, pos + 2)
         pos = expect_prefix(state, pos, "]]")
         {pos, :array_table, path}
 
       State.peek_prefix?(state, pos, "[") ->
-        pos = skip_spaces(state, pos + 1)
-        {pos, path} = parse_key(state, pos)
-        pos = skip_spaces(state, pos)
+        {pos, path} = parse_key(state, pos + 1)
         pos = expect_prefix(state, pos, "]")
         {pos, :table, path}
 
@@ -109,34 +104,25 @@ defmodule TomlElixir.Parser.Document do
     end
   end
 
-  # `parse_key/2`, `skip_spaces/2`, `skip_comment/2`, and `take_scalar_token/2` are shared
+  # `parse_key/2`, `skip_spaces/2`, `skip_comment/2`, and `scalar_end/2` are shared
   # with `TomlElixir.Document.Parser` so the lossless parser accepts exactly the same keys,
   # comments, and scalar spans as decoding.
   @doc false
-  def parse_key(%State{} = state, pos) do
-    {pos, first} = parse_key_part(state, pos)
-    parse_key_tail(state, pos, [first])
-  end
+  def parse_key(%State{} = state, pos), do: parse_key_part(state, pos, [])
 
-  defp parse_key_tail(%State{} = state, pos, parts) do
+  # Pass each segment straight to the next step so only the complete path needs
+  # a result tuple. A single key also needs no reversed copy.
+  defp parse_key_tail(state, pos, parts) do
     pos = skip_spaces(state, pos)
 
     case State.peek_byte(state, pos) do
-      ?. ->
-        pos = skip_spaces(state, pos + 1)
-        {pos, part} = parse_key_part(state, pos)
-        parse_key_tail(state, pos, [part | parts])
-
-      _ when tl(parts) == [] ->
-        # Most keys have one part, which needs no reversed copy.
-        {pos, parts}
-
-      _ ->
-        {pos, Enum.reverse(parts)}
+      ?. -> parse_key_part(state, pos + 1, parts)
+      _ when tl(parts) == [] -> {pos, parts}
+      _ -> {pos, Enum.reverse(parts)}
     end
   end
 
-  defp parse_key_part(%State{} = state, pos) do
+  defp parse_key_part(%State{input: input} = state, pos, parts) do
     pos = skip_spaces(state, pos)
 
     case State.peek_byte(state, pos) do
@@ -146,7 +132,7 @@ defmodule TomlElixir.Parser.Document do
         end
 
         {value, pos} = Strings.parse_basic(state, pos, false)
-        {pos, value}
+        parse_key_tail(state, pos, [value | parts])
 
       ?' ->
         if State.peek_prefix?(state, pos, "'''") do
@@ -154,16 +140,17 @@ defmodule TomlElixir.Parser.Document do
         end
 
         {value, pos} = Strings.parse_literal(state, pos, false)
-        {pos, value}
+        parse_key_tail(state, pos, [value | parts])
 
       _ ->
-        {token, pos} = take_bare_key(state, pos)
+        stop = bare_key_end(input, pos)
 
-        if token == "" do
+        if stop == pos do
           Error.raise("Invalid key", pos)
         end
 
-        {pos, token}
+        token = input |> :binary.part(pos, stop - pos) |> State.detach()
+        parse_key_tail(state, stop, [token | parts])
     end
   end
 
@@ -189,7 +176,8 @@ defmodule TomlElixir.Parser.Document do
   end
 
   defp parse_scalar(%State{} = state, start) do
-    {token, pos} = take_scalar_token(state, start)
+    pos = scalar_end(state, start)
+    token = slice(state, start, pos)
 
     if token == "" do
       Error.raise("Invalid value", pos)
@@ -206,27 +194,18 @@ defmodule TomlElixir.Parser.Document do
   end
 
   @doc false
-  def take_scalar_token(%State{} = state, start) do
-    {token, pos} = take_value_token(state, start)
+  def scalar_end(%State{input: input} = state, start) do
+    pos = value_end(input, start)
 
-    if match?(<<_::binary-size(4), ?-, _::binary-size(2), ?-, _::binary-size(2)>>, token) and
-         State.peek_byte(state, pos) == ?\s do
-      # A space may separate the date and time of a datetime.
-      case State.peek_byte(state, pos + 1) do
-        digit when digit in ?0..?9 ->
-          {time_part, time_end} = take_value_token(state, pos + 1)
-
-          if match?(<<_::binary-size(2), ?:, _::binary-size(2), _::binary>>, time_part) do
-            {:binary.part(state.input, start, time_end - start), time_end}
-          else
-            {token, pos}
-          end
-
-        _ ->
-          {token, pos}
-      end
+    # A space only belongs to the token when it separates a date and a time.
+    # Check offsets before slicing so a datetime needs just one binary.
+    if pos - start == 10 and :binary.at(input, start + 4) == ?- and :binary.at(input, start + 7) == ?- and
+         State.peek_byte(state, pos) == ?\s and State.peek_byte(state, pos + 1) in ?0..?9 and
+         State.peek_byte(state, pos + 3) == ?: do
+      stop = value_end(input, pos + 1)
+      if stop >= pos + 6, do: stop, else: pos
     else
-      {token, pos}
+      pos
     end
   end
 
@@ -399,29 +378,23 @@ defmodule TomlElixir.Parser.Document do
     end
   end
 
-  defp take_bare_key(%State{input: input}, pos) do
-    <<_::binary-size(^pos), rest::binary>> = input
-    length = bare_key_length(rest, 0)
-    token = input |> :binary.part(pos, length) |> State.detach()
-    {token, pos + length}
+  defp bare_key_end(input, pos) when pos < byte_size(input) do
+    case :binary.at(input, pos) do
+      char when char in ?a..?z or char in ?A..?Z or char in ?0..?9 or char in [?_, ?-] -> bare_key_end(input, pos + 1)
+      _ -> pos
+    end
   end
 
-  defp bare_key_length(<<char, rest::binary>>, length)
-       when char in ?a..?z or char in ?A..?Z or char in ?0..?9 or char in [?_, ?-] do
-    bare_key_length(rest, length + 1)
+  defp bare_key_end(_input, pos), do: pos
+
+  defp value_end(input, pos) when pos < byte_size(input) do
+    case :binary.at(input, pos) do
+      char when char in [?\s, ?\t, ?\n, ?\r, ?,, ?], ?}, ?#] -> pos
+      _ -> value_end(input, pos + 1)
+    end
   end
 
-  defp bare_key_length(_, length), do: length
-
-  defp take_value_token(%State{input: input}, pos) do
-    <<_::binary-size(^pos), rest::binary>> = input
-    length = value_token_length(rest, 0)
-    {:binary.part(input, pos, length), pos + length}
-  end
-
-  defp value_token_length(<<char, _::binary>>, length) when char in [?\s, ?\t, ?\n, ?\r, ?,, ?], ?}, ?#], do: length
-  defp value_token_length(<<_, rest::binary>>, length), do: value_token_length(rest, length + 1)
-  defp value_token_length("", length), do: length
+  defp value_end(_input, pos), do: pos
 
   defp crlf_end(%State{} = state, pos) do
     if State.peek_prefix?(state, pos, "\r\n") do

@@ -102,7 +102,7 @@ defmodule TomlElixir.Document.Parser do
   end
 
   defp scalar(%State{} = state, pos) do
-    {_token, value_end} = Document.take_scalar_token(state, pos)
+    value_end = Document.scalar_end(state, pos)
     {{:raw, slice(state, pos, value_end)}, value_end}
   end
 
