@@ -4,6 +4,7 @@
 
 * **Decoding**: Reduced temporary allocations when scanning keys, strings, and scalar values.
 * **Table Decoding**: Reuse completed arrays and leaf maps and store less validation metadata per table.
+* **Document Parsing**: Capture formatting during decoding and expand arrays and inline tables only when editing them.
 
 ## 3.3.0 (2026-10-26)
 

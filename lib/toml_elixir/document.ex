@@ -46,7 +46,7 @@ defmodule TomlElixir.Document do
   alias TomlElixir.Document.Edit
   alias TomlElixir.Document.Error
   alias TomlElixir.Document.Items
-  alias TomlElixir.Document.Parser
+  alias TomlElixir.Parser
 
   @bom <<0xEF, 0xBB, 0xBF>>
 
@@ -70,14 +70,14 @@ defmodule TomlElixir.Document do
   def parse(input, opts \\ []) when is_binary(input) do
     spec = Keyword.get(opts, :spec, :"1.1.0")
 
-    with {:ok, data} <- TomlElixir.decode(input, spec: spec) do
+    with {:ok, {data, items}} <- Parser.decode_document(input, spec) do
       {bom?, body} =
         case input do
           <<@bom, rest::binary>> -> {true, rest}
           _ -> {false, input}
         end
 
-      {:ok, %__MODULE__{spec: spec, bom?: bom?, newline: newline(body), items: Parser.parse(body, spec), data: data}}
+      {:ok, %__MODULE__{spec: spec, bom?: bom?, newline: newline(body), items: items, data: data}}
     end
   end
 

@@ -37,8 +37,8 @@ inputs =
     {Path.basename(path), %{source: source, doc: doc, leaf: leaf, value: value, table_path: table_path, table: table}}
   end)
 
-# `decode` is the baseline: `parse` runs it first, and every edit runs it again to
-# re-validate, so the gap between them is the cost of the lossless representation.
+# Comparing parse with decode isolates the cost of retaining formatting during decoding.
+# Every edit also decodes the rendered result to validate it.
 # `put` replaces an existing value, `insert` adds a new root key, and `replace table`
 # puts a table back with one extra key.
 Benchee.run(

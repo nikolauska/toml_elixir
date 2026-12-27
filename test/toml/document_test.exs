@@ -6,6 +6,15 @@ defmodule TomlElixir.DocumentTest do
 
   @toml_root Path.expand(".", __DIR__)
 
+  test "keeps collections as source slices until an edit needs their members" do
+    raw = "[{ a = 1, b = 2 }, # keep\r\n 3,]"
+    text = "  x = " <> raw <> " # end\r\n"
+    doc = Document.parse!(text)
+    assert [{:pair, ["x"], "  x = ", {:collection, ^raw, :"1.1.0"}, " # end\r\n"}] = doc.items
+    edited = Document.put!(doc, ["x", 0, "b"], 4)
+    assert Document.to_string(edited) == String.replace(text, "b = 2", "b = 4")
+  end
+
   for spec <- [:"1.0.0", :"1.1.0"] do
     files =
       @toml_root

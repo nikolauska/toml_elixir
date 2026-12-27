@@ -1,9 +1,9 @@
 defmodule TomlElixir.Document.Items do
   @moduledoc false
 
-  # Rendering, path resolution, and value edits over the items produced by
-  # `TomlElixir.Document.Parser`.
+  # Rendering, path resolution, and value edits over source slices.
 
+  alias TomlElixir.Document.Parser
   alias TomlElixir.Encoder.Helpers
 
   @type item :: tuple
@@ -17,6 +17,7 @@ defmodule TomlElixir.Document.Items do
   defp render_item({:pair, _keys, key_raw, value, suffix}), do: [key_raw, render_value(value), suffix]
 
   defp render_value({:raw, raw}), do: raw
+  defp render_value({:collection, raw, _spec}), do: raw
 
   defp render_value({:array, members, close}) do
     rendered =
@@ -124,6 +125,9 @@ defmodule TomlElixir.Document.Items do
       end
     end
   end
+
+  # Only the collection targeted by an edit needs individual member boundaries.
+  defp edit_value({:collection, raw, spec}, path, leaf), do: edit_value(Parser.parse_value(raw, spec), path, leaf)
 
   defp edit_value(value, [], leaf) do
     case leaf.(value) do
@@ -279,6 +283,8 @@ defmodule TomlElixir.Document.Items do
   end
 
   defp value_defines?(_value, []), do: true
+
+  defp value_defines?({:collection, raw, spec}, path), do: value_defines?(Parser.parse_value(raw, spec), path)
 
   defp value_defines?({:array, members, _close}, [index | rest]) when is_integer(index) do
     case Enum.fetch(members, index) do

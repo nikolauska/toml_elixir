@@ -17,6 +17,14 @@ defmodule TomlElixir.Parser do
     keys = opts |> Keyword.get(:keys, :strings) |> Convert.key_converter!()
     transform = opts |> Keyword.get(:transform) |> Convert.transformer!()
 
+    spec = Keyword.get(opts, :spec, :"1.1.0")
+    validated(str, fn input -> input |> Document.decode(spec) |> Convert.convert(keys, transform) end)
+  end
+
+  @doc false
+  def decode_document(str, spec), do: validated(str, &Document.decode_with_items(&1, spec))
+
+  defp validated(str, parse) do
     # Only the document prefix is an encoding signature; other U+FEFF characters
     # are content whose validity depends on the surrounding TOML syntax.
     {input, prefix_size} =
@@ -27,8 +35,7 @@ defmodule TomlElixir.Parser do
 
     try do
       validate_utf8!(input)
-      spec = Keyword.get(opts, :spec, :"1.1.0")
-      {:ok, input |> Document.decode(spec) |> Convert.convert(keys, transform)}
+      {:ok, parse.(input)}
     rescue
       exception in Error -> {:error, Error.locate(exception, input, prefix_size)}
     end

@@ -1,11 +1,8 @@
 defmodule TomlElixir.Document.Parser do
   @moduledoc false
 
-  # Splits a TOML document into source slices that render back to the exact input.
-  #
-  # Input must already have passed `TomlElixir.Parser.decode/2`. This parser only finds
-  # boundaries, so it does not repeat syntax or table validation; anything it accepts that
-  # decoding would reject could otherwise drift from the decoder's rules.
+  # The decoder captures statement boundaries. Only generated snippets and collections
+  # opened for editing need a separate scan here. Both are already valid TOML.
   #
   # Items, in source order:
   #
@@ -18,6 +15,7 @@ defmodule TomlElixir.Document.Parser do
   # Values:
   #
   #   * `{:raw, raw}` - strings, numbers, booleans, and datetimes.
+  #   * `{:collection, raw, spec}` - unexpanded array or inline table from the decoder.
   #   * `{:array, [{before, value, after}], close}`
   #   * `{:inline_table, [{before, keys, key_raw, value, after}], close}`
   #

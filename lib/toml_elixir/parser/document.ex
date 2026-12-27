@@ -10,24 +10,38 @@ defmodule TomlElixir.Parser.Document do
 
   @spec decode(binary, atom) :: map
   def decode(input, spec \\ :"1.1.0") do
-    state = State.new(input, spec)
-
-    state
-    |> parse_document(0, Builder.new())
-    |> Builder.to_map()
+    parse_document(State.new(input, spec), 0, Builder.new(), nil)
   end
 
-  defp parse_document(%State{} = state, pos, %Builder{} = builder) do
-    pos = skip_blank(state, pos)
+  def decode_with_items(input, spec) do
+    parse_document(State.new(input, spec), 0, Builder.new(), [])
+  end
 
-    if State.eof?(state, pos) do
-      builder
-    else
-      parse_statement(state, pos, builder)
+  # A nil accumulator keeps ordinary decoding free of source slices. Whole blank and
+  # comment lines belong to trivia, while indentation belongs to the next statement.
+  defp parse_document(state, pos, builder, items) do
+    parse_lines(state, pos, pos, builder, items)
+  end
+
+  defp parse_lines(state, start, line, builder, items) do
+    pos = skip_spaces(state, line)
+    pos = if State.peek_byte(state, pos) == ?#, do: skip_comment(state, pos), else: pos
+
+    case State.peek_byte(state, pos) do
+      ?\n -> parse_lines(state, start, pos + 1, builder, items)
+      ?\r -> parse_lines(state, start, crlf_end(state, pos), builder, items)
+      nil when is_nil(items) -> Builder.to_map(builder)
+      nil -> {Builder.to_map(builder), Enum.reverse(trivia(state, start, pos, items))}
+      _ -> parse_statement(state, pos, builder, line, trivia(state, start, line, items))
     end
   end
 
-  defp parse_statement(%State{} = state, pos, %Builder{} = builder) do
+  defp trivia(_state, start, line, items) when is_nil(items) or start == line, do: items
+  defp trivia(state, start, line, items), do: [{:trivia, slice(state, start, line)} | items]
+
+  defp slice(state, start, stop), do: binary_part(state.input, start, stop - start)
+
+  defp parse_statement(state, pos, builder, line, items) do
     start = pos
 
     if State.peek_byte(state, pos) == ?[ do
@@ -43,12 +57,15 @@ defmodule TomlElixir.Parser.Document do
           error in Error -> Error.reraise_at(error, start, __STACKTRACE__)
         end
 
-      parse_document(state, consume_line_end(state, pos), builder)
+      stop = consume_line_end(state, pos)
+      items = if items, do: [{:header, type, path, slice(state, line, stop)} | items]
+      parse_document(state, stop, builder, items)
     else
       {pos, key} = parse_key(state, pos)
       pos = skip_spaces(state, pos)
       pos = expect_char(state, pos, ?=)
       pos = skip_spaces(state, pos)
+      value_start = pos
       {pos, value} = parse_value(state, pos)
 
       builder =
@@ -58,7 +75,16 @@ defmodule TomlElixir.Parser.Document do
           error in Error -> Error.reraise_at(error, start, __STACKTRACE__)
         end
 
-      parse_document(state, consume_line_end(state, pos), builder)
+      stop = consume_line_end(state, pos)
+
+      items =
+        if items do
+          raw = slice(state, value_start, pos)
+          node = if :binary.first(raw) in [?[, ?{], do: {:collection, raw, state.spec}, else: {:raw, raw}
+          [{:pair, key, slice(state, line, value_start), node, slice(state, pos, stop)} | items]
+        end
+
+      parse_document(state, stop, builder, items)
     end
   end
 
@@ -285,17 +311,6 @@ defmodule TomlElixir.Parser.Document do
 
       _ ->
         {pos, table}
-    end
-  end
-
-  defp skip_blank(%State{} = state, pos) do
-    pos = skip_spaces(state, pos)
-
-    case State.peek_byte(state, pos) do
-      ?# -> skip_blank(state, skip_comment(state, pos))
-      ?\n -> skip_blank(state, pos + 1)
-      ?\r -> skip_blank(state, crlf_end(state, pos))
-      _ -> pos
     end
   end
 
