@@ -5,27 +5,25 @@ defmodule TomlElixir.Parser.Builder do
   alias TomlElixir.Parser.Error
   alias TomlElixir.Parser.Table
 
-  # `table` is the table addressed by the latest header, detached from `root`. Key/value
-  # lines only touch it, so they avoid rewriting every map from the root on each insert;
-  # `root` has a stale copy at `current` until `close/1` writes `table` back.
-  defstruct root: nil, current: [], table: []
+  # Only headers change the root and path. Passing the open table separately
+  # avoids rebuilding this struct for every key/value pair.
+  defstruct root: nil, current: []
 
   @type open_table :: [{String.t(), term}] | Table.t()
-  @type t :: %__MODULE__{root: Table.t() | nil, current: [String.t()], table: open_table}
+  @type t :: %__MODULE__{root: Table.t() | nil, current: [String.t()]}
 
   @spec new() :: t
   def new, do: %__MODULE__{}
 
-  @spec define_table(t, [String.t()]) :: t
-  def define_table(%__MODULE__{} = builder, path) do
-    root = builder |> close() |> ensure_table(path)
-    %{builder | root: root, current: path, table: open_table(root, path)}
+  @spec open(t, open_table, :table | :array_table, [String.t()]) :: {t, open_table}
+  def open(builder, table, :table, path) do
+    root = builder |> close(table) |> ensure_table(path)
+    {%__MODULE__{root: root, current: path}, open_table(root, path)}
   end
 
-  @spec define_array_table(t, [String.t()]) :: t
-  def define_array_table(%__MODULE__{} = builder, path) do
-    root = builder |> close() |> ensure_array_table(path)
-    %{builder | root: root, current: path, table: []}
+  def open(builder, table, :array_table, path) do
+    root = builder |> close(table) |> ensure_array_table(path)
+    {%__MODULE__{root: root, current: path}, []}
   end
 
   # New tables usually contain distinct keys. Build their map once, falling
@@ -47,12 +45,8 @@ defmodule TomlElixir.Parser.Builder do
     %Table{kind: kind, data: :maps.from_list(pairs), nested?: nested?}
   end
 
-  @spec put_value(t, [String.t()], any) :: t
-  def put_value(%__MODULE__{} = builder, path, value) do
-    # Header segments were validated when the header was defined, so only the dotted
-    # key segments below the open table need checking.
-    %{builder | table: put_value_in(builder.table, path, value, false)}
-  end
+  @spec put_value(open_table, [String.t()], term) :: open_table
+  def put_value(table, path, value), do: put_value_in(table, path, value, false)
 
   @spec put_inline_value(open_table, [String.t()], term) :: open_table
   def put_inline_value(table, path, value), do: put_value_in(table, path, value, true)
@@ -60,15 +54,12 @@ defmodule TomlElixir.Parser.Builder do
   @spec finish_inline(open_table) :: Table.t()
   def finish_inline(table), do: materialize(table, :frozen)
 
-  @spec to_map(t) :: map
-  def to_map(%__MODULE__{} = builder) do
-    builder |> close() |> Table.to_map()
-  end
+  @spec to_map(t, open_table) :: map
+  def to_map(builder, table), do: builder |> close(table) |> Table.to_map()
 
-  defp close(%__MODULE__{root: nil, table: table}), do: materialize(table, :explicit)
+  defp close(%__MODULE__{root: nil}, table), do: materialize(table, :explicit)
 
-  defp close(%__MODULE__{root: root, current: path, table: table}),
-    do: replace_table(root, path, materialize(table, :explicit))
+  defp close(%__MODULE__{root: root, current: path}, table), do: replace_table(root, path, materialize(table, :explicit))
 
   # Headers resolve through the most recent entry of an array of tables, matching
   # the navigation used by `ensure_table/2` and `ensure_array_table/3`.

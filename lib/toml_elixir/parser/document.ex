@@ -10,29 +10,30 @@ defmodule TomlElixir.Parser.Document do
 
   @spec decode(binary, atom) :: map
   def decode(input, spec \\ :"1.1.0") do
-    parse_document(State.new(input, spec), 0, Builder.new(), nil)
+    parse_document(State.new(input, spec), 0, Builder.new(), [], nil)
   end
 
   def decode_with_items(input, spec) do
-    parse_document(State.new(input, spec), 0, Builder.new(), [])
+    parse_document(State.new(input, spec), 0, Builder.new(), [], [])
   end
 
   # A nil accumulator keeps ordinary decoding free of source slices. Whole blank and
   # comment lines belong to trivia, while indentation belongs to the next statement.
-  defp parse_document(state, pos, builder, items) do
-    parse_lines(state, pos, pos, builder, items)
+  defp parse_document(state, pos, builder, table, items) do
+    parse_lines(state, pos, pos, builder, table, items)
   end
 
-  defp parse_lines(state, start, line, builder, items) do
+  defp parse_lines(state, start, line, builder, table, items) do
     pos = skip_spaces(state, line)
-    pos = if State.peek_byte(state, pos) == ?#, do: skip_comment(state, pos), else: pos
 
     case State.peek_byte(state, pos) do
-      ?\n -> parse_lines(state, start, pos + 1, builder, items)
-      ?\r -> parse_lines(state, start, crlf_end(state, pos), builder, items)
-      nil when is_nil(items) -> Builder.to_map(builder)
-      nil -> {Builder.to_map(builder), Enum.reverse(trivia(state, start, pos, items))}
-      _ -> parse_statement(state, pos, builder, line, trivia(state, start, line, items))
+      ?# -> parse_lines(state, start, skip_comment(state, pos), builder, table, items)
+      ?\n -> parse_lines(state, start, pos + 1, builder, table, items)
+      ?\r -> parse_lines(state, start, crlf_end(state, pos), builder, table, items)
+      nil when is_nil(items) -> Builder.to_map(builder, table)
+      nil -> {Builder.to_map(builder, table), Enum.reverse(trivia(state, start, pos, items))}
+      ?[ -> parse_header(state, pos, builder, table, line, trivia(state, start, line, items))
+      _ -> parse_pair(state, pos, builder, table, line, trivia(state, start, line, items))
     end
   end
 
@@ -41,50 +42,45 @@ defmodule TomlElixir.Parser.Document do
 
   defp slice(state, start, stop), do: binary_part(state.input, start, stop - start)
 
-  defp parse_statement(state, pos, builder, line, items) do
-    start = pos
+  defp parse_header(state, start, builder, table, line, items) do
+    {pos, type, path} = parse_table_header(state, start)
 
-    if State.peek_byte(state, pos) == ?[ do
-      {pos, type, path} = parse_table_header(state, pos)
+    {builder, table} =
+      try do
+        Builder.open(builder, table, type, path)
+      rescue
+        error in Error -> Error.reraise_at(error, start, __STACKTRACE__)
+      end
 
-      builder =
-        try do
-          case type do
-            :table -> Builder.define_table(builder, path)
-            :array_table -> Builder.define_array_table(builder, path)
-          end
-        rescue
-          error in Error -> Error.reraise_at(error, start, __STACKTRACE__)
-        end
+    stop = consume_line_end(state, pos)
+    items = if items, do: [{:header, type, path, slice(state, line, stop)} | items]
+    parse_document(state, stop, builder, table, items)
+  end
 
-      stop = consume_line_end(state, pos)
-      items = if items, do: [{:header, type, path, slice(state, line, stop)} | items]
-      parse_document(state, stop, builder, items)
-    else
-      {pos, key} = parse_key(state, pos)
-      pos = expect_char(state, pos, ?=)
-      pos = skip_spaces(state, pos)
-      value_start = pos
-      {pos, value} = parse_value(state, pos)
+  defp parse_pair(state, start, builder, table, line, items) do
+    {pos, key} = parse_key_part(state, start, [])
+    pos = expect_char(state, pos, ?=)
+    pos = skip_spaces(state, pos)
+    value_start = pos
+    {pos, value} = parse_value(state, pos)
 
-      builder =
-        try do
-          Builder.put_value(builder, key, value)
-        rescue
-          error in Error -> Error.reraise_at(error, start, __STACKTRACE__)
-        end
+    table =
+      try do
+        Builder.put_value(table, key, value)
+      rescue
+        error in Error -> Error.reraise_at(error, start, __STACKTRACE__)
+      end
 
-      stop = consume_line_end(state, pos)
+    stop = consume_line_end(state, pos)
 
-      items =
-        if items do
-          raw = slice(state, value_start, pos)
-          node = if :binary.first(raw) in [?[, ?{], do: {:collection, raw, state.spec}, else: {:raw, raw}
-          [{:pair, key, slice(state, line, value_start), node, slice(state, pos, stop)} | items]
-        end
+    items =
+      if items do
+        raw = slice(state, value_start, pos)
+        node = if :binary.first(raw) in [?[, ?{], do: {:collection, raw, state.spec}, else: {:raw, raw}
+        [{:pair, key, slice(state, line, value_start), node, slice(state, pos, stop)} | items]
+      end
 
-      parse_document(state, stop, builder, items)
-    end
+    parse_document(state, stop, builder, table, items)
   end
 
   defp parse_table_header(%State{} = state, pos) do
@@ -108,7 +104,7 @@ defmodule TomlElixir.Parser.Document do
   # with `TomlElixir.Document.Parser` so the lossless parser accepts exactly the same keys,
   # comments, and scalar spans as decoding.
   @doc false
-  def parse_key(%State{} = state, pos), do: parse_key_part(state, pos, [])
+  def parse_key(%State{} = state, pos), do: parse_key_part(state, skip_spaces(state, pos), [])
 
   # Pass each segment straight to the next step so only the complete path needs
   # a result tuple. A single key also needs no reversed copy.
@@ -116,15 +112,13 @@ defmodule TomlElixir.Parser.Document do
     pos = skip_spaces(state, pos)
 
     case State.peek_byte(state, pos) do
-      ?. -> parse_key_part(state, pos + 1, parts)
+      ?. -> parse_key_part(state, skip_spaces(state, pos + 1), parts)
       _ when tl(parts) == [] -> {pos, parts}
       _ -> {pos, Enum.reverse(parts)}
     end
   end
 
   defp parse_key_part(%State{input: input} = state, pos, parts) do
-    pos = skip_spaces(state, pos)
-
     case State.peek_byte(state, pos) do
       quote when quote in [?", ?'] ->
         {pos, value} = Strings.parse(state, pos, quote, :key)

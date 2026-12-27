@@ -4,14 +4,15 @@ defmodule TomlElixir.Parser.TableTest do
   alias TomlElixir.Parser.Builder
 
   test "an open header collects distinct keys before building the map" do
-    builder =
-      Builder.new()
-      |> Builder.define_table(["server"])
+    {builder, table} = Builder.open(Builder.new(), [], :table, ["server"])
+
+    table =
+      table
       |> Builder.put_value(["name"], "test")
       |> Builder.put_value(["http", "port"], 80)
 
-    assert is_list(builder.table)
-    assert Builder.to_map(builder) == %{"server" => %{"name" => "test", "http" => %{"port" => 80}}}
+    assert is_list(table)
+    assert Builder.to_map(builder, table) == %{"server" => %{"name" => "test", "http" => %{"port" => 80}}}
   end
 
   test "repeated paths and later headers see all earlier entries" do
@@ -57,11 +58,11 @@ defmodule TomlElixir.Parser.TableTest do
 
   test "finalizing a table of plain values reuses its map and arrays" do
     values = Enum.to_list(1..100)
-    builder = Enum.reduce(1..33, Builder.new(), fn i, builder -> Builder.put_value(builder, ["k#{i}"], i) end)
-    builder = Builder.put_value(builder, ["values"], values)
-    result = Builder.to_map(builder)
+    table = Enum.reduce(1..33, [], fn i, table -> Builder.put_value(table, ["k#{i}"], i) end)
+    table = Builder.put_value(table, ["values"], values)
+    result = Builder.to_map(Builder.new(), table)
 
     assert :erts_debug.same(result["values"], values)
-    assert :erts_debug.same(result, builder.table.data)
+    assert :erts_debug.same(result, table.data)
   end
 end
