@@ -8,9 +8,6 @@ defmodule TomlElixir.Parser.Table do
   @type kind :: :implicit | :explicit | :dotted | :inline | :frozen
   @type t :: %__MODULE__{data: map, kind: kind, nested?: boolean}
 
-  def new(kind \\ :implicit), do: %__MODULE__{kind: kind}
-  def freeze(table), do: %{table | kind: :frozen}
-
   # Only child tables need unwrapping. Leaf maps can become the result unchanged.
   def put(table, key, value) do
     nested? = table.nested? or is_struct(value, __MODULE__) or is_struct(value, ArrayTable)

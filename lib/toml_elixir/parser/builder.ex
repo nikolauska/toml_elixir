@@ -8,7 +8,7 @@ defmodule TomlElixir.Parser.Builder do
   # `table` is the table addressed by the latest header, detached from `root`. Key/value
   # lines only touch it, so they avoid rewriting every map from the root on each insert;
   # `root` has a stale copy at `current` until `close/1` writes `table` back.
-  defstruct root: nil, current: [], table: Table.new()
+  defstruct root: nil, current: [], table: %Table{}
 
   @type t :: %__MODULE__{root: Table.t() | nil, current: [String.t()], table: Table.t()}
 
@@ -34,15 +34,29 @@ defmodule TomlElixir.Parser.Builder do
     %{builder | table: put_value_in(builder.table, path, value, false)}
   end
 
-  @spec inline_table() :: Table.t()
-  def inline_table do
-    Table.new(:inline)
+  @type inline :: [{String.t(), term}] | Table.t()
+  @inline_pair_limit 16
+
+  # Flat inline tables can build their map once. Bound the list search so duplicate
+  # checks stay cheap, and switch to the table builder when a path needs validation.
+  @spec put_inline_value(inline, [String.t()], term) :: inline
+  def put_inline_value(pairs, [key], value)
+      when is_list(pairs) and length(pairs) < @inline_pair_limit and not is_struct(value, Table) do
+    if List.keymember?(pairs, key, 0), do: Error.raise("Duplicate key #{key}")
+    [{key, value} | pairs]
   end
 
-  @spec put_inline_value(Table.t(), [String.t()], any) :: Table.t()
+  def put_inline_value(pairs, path, value) when is_list(pairs) do
+    put_value_in(%Table{kind: :inline, data: :maps.from_list(pairs)}, path, value, true)
+  end
+
   def put_inline_value(%Table{} = table, path, value) do
     put_value_in(table, path, value, true)
   end
+
+  @spec finish_inline(inline) :: Table.t()
+  def finish_inline(pairs) when is_list(pairs), do: %Table{kind: :frozen, data: :maps.from_list(pairs)}
+  def finish_inline(%Table{} = table), do: %{table | kind: :frozen}
 
   @spec to_map(t) :: map
   def to_map(%__MODULE__{} = builder) do
@@ -82,7 +96,7 @@ defmodule TomlElixir.Parser.Builder do
 
     case Map.fetch(table.data, key) do
       :error ->
-        new_table = Table.new(:explicit)
+        new_table = %Table{kind: :explicit}
         Table.put(table, key, new_table)
 
       {:ok, %Table{} = existing} ->
@@ -112,7 +126,7 @@ defmodule TomlElixir.Parser.Builder do
 
     case Map.fetch(table.data, key) do
       :error ->
-        child = Table.new()
+        child = %Table{}
         updated_child = ensure_table(child, tail)
         Table.put(table, key, updated_child)
 
@@ -150,11 +164,11 @@ defmodule TomlElixir.Parser.Builder do
 
     case Map.fetch(table.data, key) do
       :error ->
-        new_table = Table.new(:explicit)
+        new_table = %Table{kind: :explicit}
         Table.put(table, key, %ArrayTable{items: [new_table]})
 
       {:ok, %ArrayTable{items: items}} ->
-        new_table = Table.new(:explicit)
+        new_table = %Table{kind: :explicit}
         Table.put(table, key, %ArrayTable{items: [new_table | items]})
 
       {:ok, %Table{}} ->
@@ -170,7 +184,7 @@ defmodule TomlElixir.Parser.Builder do
 
     case Map.fetch(table.data, key) do
       :error ->
-        child = Table.new()
+        child = %Table{}
         updated_child = ensure_array_table(child, tail, opts)
         Table.put(table, key, updated_child)
 
@@ -217,7 +231,7 @@ defmodule TomlElixir.Parser.Builder do
 
     case Map.fetch(table.data, key) do
       :error ->
-        child = Table.new(if(allow_inline?, do: :inline, else: :dotted))
+        child = if allow_inline?, do: %Table{kind: :inline}, else: %Table{kind: :dotted}
         updated_child = put_value_in(child, tail, value, allow_inline?)
         Table.put(table, key, updated_child)
 

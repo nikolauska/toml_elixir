@@ -249,12 +249,12 @@ defmodule TomlElixir.Parser.Document do
     pos = skip_inline_ws(state, pos)
 
     if State.peek_byte(state, pos) == ?} do
-      {pos + 1, Builder.inline_table()}
+      {pos + 1, %Table{kind: :inline}}
     else
-      {pos, table} = parse_inline_table_pairs(state, pos, Builder.inline_table())
+      {pos, table} = parse_inline_table_pairs(state, pos, [])
       pos = skip_inline_ws(state, pos)
       pos = expect_prefix(state, pos, "}")
-      {pos, Table.freeze(table)}
+      {pos, Builder.finish_inline(table)}
     end
   end
 
