@@ -38,9 +38,8 @@ defmodule TomlElixir.Document do
     * Arrays that are values, like `ports = [80, 443]`, are replaced whole rather than
       element by element.
 
-  Every edit re-validates the whole document, so an edit cannot produce invalid TOML.
-  This re-decodes the document on each edit; batch edits on very large documents may be
-  slow.
+  Each edit validates the whole document. Use `batch/2` to share one final validation
+  across several edits.
   """
 
   alias TomlElixir.Document.Edit
@@ -122,6 +121,31 @@ defmodule TomlElixir.Document do
       :error -> default
     end
   end
+
+  @type operation :: {:put, path, term} | {:update, path, (term -> term)} | {:delete, path}
+
+  @doc """
+  Applies operations in order and validates the whole document once at the end.
+
+  Each operation sees earlier changes, including shifted array indexes. An edit
+  error stops the batch without returning a partial document. Errors from final
+  validation refer to the document root. Exceptions from update callbacks propagate.
+
+      doc = TomlElixir.Document.parse!("port = 80 # local\\n")
+      TomlElixir.Document.batch!(doc, [
+        {:update, ["port"], &(&1 + 8000)},
+        {:put, ["host"], "localhost"},
+        {:delete, ["obsolete"]}
+      ])
+  """
+  @spec batch(t, [operation]) :: {:ok, t} | {:error, Error.t()}
+  def batch(%__MODULE__{} = doc, operations) when is_list(operations) do
+    doc |> edit_state() |> Edit.batch(operations) |> finish(doc, [])
+  end
+
+  @doc "Same as `batch/2`, but raises on failure."
+  @spec batch!(t, [operation]) :: t
+  def batch!(doc, operations), do: doc |> batch(operations) |> unwrap!()
 
   @doc """
   Puts `value` at `path`.

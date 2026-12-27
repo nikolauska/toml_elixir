@@ -42,6 +42,36 @@ defmodule TomlElixir.Document.Edit do
 
   def fetch(_value, _path), do: :error
 
+  def batch(state, operations), do: reduce_ok(operations, state, &apply_operation/2)
+
+  defp apply_operation({:delete, path}, state) when is_list(path), do: delete(state, path)
+
+  defp apply_operation({:update, path, fun}, state) when is_list(path) and is_function(fun, 1) do
+    case fetch(state.data, path) do
+      {:ok, value} -> apply_operation({:put, path, fun.(value)}, state)
+      :error -> {:error, %Error{reason: "key does not exist", path: path}}
+    end
+  end
+
+  defp apply_operation({:put, path, value}, state) when is_list(path) do
+    with {:ok, value} <- wrap(batch_value(value, state.spec), path), do: put(state, path, value)
+  end
+
+  # Later operations need the decoded representation of inserted values, including
+  # projected structs and stringified keys, without decoding the rest of the document.
+  defp batch_value(value, _spec) when is_number(value) or is_binary(value) or is_boolean(value), do: {:ok, value}
+
+  defp batch_value(value, spec) do
+    source = IO.iodata_to_binary(["v = ", Helpers.encode_value(value)])
+
+    case TomlElixir.decode(source, spec: spec) do
+      {:ok, %{"v" => decoded}} -> {:ok, decoded}
+      {:error, error} -> {:error, Exception.message(error)}
+    end
+  rescue
+    error -> {:error, Exception.message(error)}
+  end
+
   @spec put(t, Items.path(), term) :: {:ok, t} | {:error, Error.t()}
   def put(%__MODULE__{} = state, path, value) do
     case fetch(state.data, path) do

@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Features
+
+* **Batch Editing**: Added `TomlElixir.Document.batch/2` and `batch!/2` to apply ordered puts, updates, and deletes with one final document validation.
+
 ### Performance
 
 * **Decoding**: Reduced temporary allocations when scanning keys, strings, and scalar values.

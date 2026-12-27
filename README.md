@@ -128,6 +128,17 @@ TomlElixir.Document.to_string(doc)
 #=> "# Server settings\n[server]\nport = 9090 # hex on purpose\nhost = \"0.0.0.0\"\n"
 ```
 
+For several changes, `Document.batch/2` and `Document.batch!/2` apply operations in
+order and validate the full document once. Each operation sees earlier changes.
+
+```elixir
+TomlElixir.Document.batch!(doc, [
+  {:update, ["server", "port"], &(&1 + 1)},
+  {:put, ["server", "enabled"], true},
+  {:delete, ["server", "host"]}
+])
+```
+
 ### Errors
 
 Decoding errors include where the parser detected the problem. `line` and `column` are

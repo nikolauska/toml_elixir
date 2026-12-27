@@ -49,6 +49,15 @@ Benchee.run(
     "put" => fn %{doc: doc, leaf: leaf, value: value} -> Document.put!(doc, leaf, value) end,
     "insert" => fn %{doc: doc} -> Document.put!(doc, ["__bench_new_key__"], 1) end,
     "replace table" => fn %{doc: doc, table_path: path, table: table} -> Document.put!(doc, path, table) end,
+    "three separate edits" => fn %{doc: doc, leaf: leaf, value: value} ->
+      doc
+      |> Document.put!(leaf, value)
+      |> Document.put!(["__bench_new_key__"], 1)
+      |> Document.put!(["__bench_other_key__"], 2)
+    end,
+    "three batched edits" => fn %{doc: doc, leaf: leaf, value: value} ->
+      Document.batch!(doc, [{:put, leaf, value}, {:put, ["__bench_new_key__"], 1}, {:put, ["__bench_other_key__"], 2}])
+    end,
     "delete" => fn %{doc: doc, leaf: leaf} -> Document.delete!(doc, leaf) end
   },
   inputs: inputs,

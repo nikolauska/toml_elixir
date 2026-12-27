@@ -6,6 +6,45 @@ defmodule TomlElixir.DocumentTest do
 
   @toml_root Path.expand(".", __DIR__)
 
+  describe "batch/2" do
+    test "applies edits in order and preserves surrounding formatting" do
+      doc = Document.parse!("a = [1, 2, 3] # keep\r\n", spec: :"1.0.0")
+
+      result =
+        Document.batch!(doc, [
+          {:delete, ["a", 0]},
+          {:update, ["a", 0], &(&1 + 10)},
+          {:put, ["a", 2], 4}
+        ])
+
+      expected = doc |> Document.delete!(["a", 0]) |> Document.put!(["a", 0], 12) |> Document.put!(["a", 2], 4)
+      assert Document.to_string(result) == Document.to_string(expected)
+      assert Document.to_map(result) == %{"a" => [12, 3, 4]}
+      assert result.spec == :"1.0.0"
+    end
+
+    test "later operations see decoded keys and values" do
+      result =
+        Document.batch!(Document.parse!(""), [
+          {:put, ["server"], %{mode: :dev}},
+          {:update, ["server", "mode"], &String.upcase/1}
+        ])
+
+      assert Document.to_map(result) == %{"server" => %{"mode" => "DEV"}}
+    end
+
+    test "stops at the first error without returning a partial document" do
+      doc = Document.parse!("x = 0xff\n")
+      assert {:ok, ^doc} = Document.batch(doc, [])
+      assert {:ok, ^doc} = Document.batch(doc, [{:delete, ["missing"]}, {:put, ["x"], 255}])
+
+      assert {:error, %Error{path: ["missing"]}} =
+               Document.batch(doc, [{:put, ["x"], 1}, {:update, ["missing"], & &1}, {:update, ["x"], fn _ -> flunk() end}])
+
+      assert_raise Error, fn -> Document.batch!(doc, [{:put, ["x"], nil}]) end
+    end
+  end
+
   test "keeps collections as source slices until an edit needs their members" do
     raw = "[{ a = 1, b = 2 }, # keep\r\n 3,]"
     text = "  x = " <> raw <> " # end\r\n"
