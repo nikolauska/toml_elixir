@@ -23,6 +23,13 @@ defmodule TomlElixir.DecodeErrorTest do
     end
   end
 
+  test "rejects signs and misplaced separators after integer prefixes" do
+    for prefix <- ["0b", "0o", "0x"], suffix <- ["", "+1", "-1", "_1", "1_", "1__0"] do
+      token = prefix <> suffix
+      assert location("x = #{token}") == {"Invalid value #{token}", 1, 5, 4}
+    end
+  end
+
   test "reports the missing segment after a dotted key" do
     assert location(~s(a . "b" .  = 1)) == {"Invalid key", 1, 12, 11}
   end

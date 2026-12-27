@@ -8,19 +8,9 @@ defmodule TomlElixir.Parser.Value do
 
   @spec parse_scalar(String.t(), atom) :: any
   def parse_scalar(token, spec \\ :"1.1.0") do
-    cond do
-      token == "true" -> true
-      token == "false" -> false
-      true -> parse_number_or_datetime(token, spec)
-    end
-  end
-
-  defp parse_number_or_datetime(<<"0x", digits::binary>> = token, _spec), do: integer(token, digits, 16)
-  defp parse_number_or_datetime(<<"0o", digits::binary>> = token, _spec), do: integer(token, digits, 8)
-  defp parse_number_or_datetime(<<"0b", digits::binary>> = token, _spec), do: integer(token, digits, 2)
-
-  defp parse_number_or_datetime(token, spec) do
-    case decimal_kind(token) do
+    case scalar_kind(token) do
+      boolean when is_boolean(boolean) -> boolean
+      base when is_integer(base) -> prefixed_integer(token, base)
       :integer -> :erlang.binary_to_integer(token)
       :float -> float_value(token, token)
       :exponent -> exponent_value(token, token)
@@ -29,10 +19,15 @@ defmodule TomlElixir.Parser.Value do
     end
   end
 
-  # Classify and validate the decimal in one pass so ordinary numbers can go
-  # directly to the runtime without allocating cleaned copies or digit strings.
-  defp decimal_kind(<<sign, rest::binary>>) when sign in [?+, ?-], do: unsigned_kind(rest)
-  defp decimal_kind(token), do: unsigned_kind(token)
+  # Matching prefixes and decimal syntax together avoids starting a second
+  # binary scan for every ordinary number. Only prefixed integers need a slice.
+  defp scalar_kind("true"), do: true
+  defp scalar_kind("false"), do: false
+  defp scalar_kind(<<"0x", _::binary>>), do: 16
+  defp scalar_kind(<<"0o", _::binary>>), do: 8
+  defp scalar_kind(<<"0b", _::binary>>), do: 2
+  defp scalar_kind(<<sign, rest::binary>>) when sign in [?+, ?-], do: unsigned_kind(rest)
+  defp scalar_kind(token), do: unsigned_kind(token)
 
   defp unsigned_kind(<<?0, rest::binary>>), do: decimal_suffix(rest, :integer, false)
   defp unsigned_kind(<<digit, rest::binary>>) when digit in ?1..?9, do: digits(rest, :integer, false)
@@ -79,13 +74,19 @@ defmodule TomlElixir.Parser.Value do
     ArgumentError -> Error.raise("Invalid value #{token}")
   end
 
-  defp integer(token, digits, base) do
+  # The runtime validates digits for the selected base. TOML additionally
+  # forbids signs after the prefix and requires separators between digits.
+  defp prefixed_integer(token, base) do
+    digits = binary_part(token, 2, byte_size(token) - 2)
+
     with {:ok, digits} when digits != "" <- integer_digits(digits),
-         :ok <- validate_digits(digits, base) do
+         false <- :binary.first(digits) in [?+, ?-] do
       :erlang.binary_to_integer(digits, base)
     else
       _ -> Error.raise("Invalid value #{token}")
     end
+  rescue
+    ArgumentError -> Error.raise("Invalid value #{token}")
   end
 
   defp datetime_or_special(token, _spec) when token in ["inf", "+inf"], do: :infinity
@@ -188,12 +189,4 @@ defmodule TomlElixir.Parser.Value do
         end
     end
   end
-
-  defp validate_digits(<<digit, rest::binary>>, base) when digit in ?0..?9 and digit - ?0 < base,
-    do: validate_digits(rest, base)
-
-  defp validate_digits(<<digit, rest::binary>>, 16) when digit in ?a..?f or digit in ?A..?F, do: validate_digits(rest, 16)
-
-  defp validate_digits("", _base), do: :ok
-  defp validate_digits(_digits, _base), do: :error
 end
