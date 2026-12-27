@@ -3,8 +3,33 @@ defmodule TomlElixir.Parser.TableTest do
 
   alias TomlElixir.Parser.Builder
 
+  test "an open header collects distinct keys before building the map" do
+    builder =
+      Builder.new()
+      |> Builder.define_table(["server"])
+      |> Builder.put_value(["name"], "test")
+      |> Builder.put_value(["http", "port"], 80)
+
+    assert is_list(builder.table)
+    assert Builder.to_map(builder) == %{"server" => %{"name" => "test", "http" => %{"port" => 80}}}
+  end
+
+  test "repeated paths and later headers see all earlier entries" do
+    for size <- [1, 16, 31, 32, 33, 100] do
+      entries = Enum.map_join(1..size, "", &"k#{&1} = #{&1}\n")
+      source = "[a]\nb.x = 1\n" <> entries
+      assert {:error, error} = TomlElixir.decode(source <> "k1 = 2")
+      assert error.reason == "Duplicate key k1"
+      assert error.offset == byte_size(source)
+      data = TomlElixir.decode!(source <> "b.y = 2\n[a.c]\nz = 3")
+      assert data["a"]["b"] == %{"x" => 1, "y" => 2}
+      assert data["a"]["c"] == %{"z" => 3}
+      assert map_size(data["a"]) == size + 2
+    end
+  end
+
   test "inline table duplicate errors point to the repeated key at any table size" do
-    for size <- [1, 15, 16, 17, 100] do
+    for size <- [1, 31, 32, 33, 100] do
       entries = Enum.map_join(1..size, ", ", &"k#{&1} = #{&1}")
       prefix = "x = { " <> entries <> ", "
       assert {:error, error} = TomlElixir.decode(prefix <> ~s("k1" = 0 }))
@@ -32,7 +57,8 @@ defmodule TomlElixir.Parser.TableTest do
 
   test "finalizing a table of plain values reuses its map and arrays" do
     values = Enum.to_list(1..100)
-    builder = Builder.put_value(Builder.new(), ["values"], values)
+    builder = Enum.reduce(1..33, Builder.new(), fn i, builder -> Builder.put_value(builder, ["k#{i}"], i) end)
+    builder = Builder.put_value(builder, ["values"], values)
     result = Builder.to_map(builder)
 
     assert :erts_debug.same(result["values"], values)

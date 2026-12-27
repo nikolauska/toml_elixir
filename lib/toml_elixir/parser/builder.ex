@@ -8,9 +8,10 @@ defmodule TomlElixir.Parser.Builder do
   # `table` is the table addressed by the latest header, detached from `root`. Key/value
   # lines only touch it, so they avoid rewriting every map from the root on each insert;
   # `root` has a stale copy at `current` until `close/1` writes `table` back.
-  defstruct root: nil, current: [], table: %Table{}
+  defstruct root: nil, current: [], table: []
 
-  @type t :: %__MODULE__{root: Table.t() | nil, current: [String.t()], table: Table.t()}
+  @type open_table :: [{String.t(), term}] | Table.t()
+  @type t :: %__MODULE__{root: Table.t() | nil, current: [String.t()], table: open_table}
 
   @spec new() :: t
   def new, do: %__MODULE__{}
@@ -18,13 +19,32 @@ defmodule TomlElixir.Parser.Builder do
   @spec define_table(t, [String.t()]) :: t
   def define_table(%__MODULE__{} = builder, path) do
     root = builder |> close() |> ensure_table(path)
-    %{builder | root: root, current: path, table: fetch_table(root, path)}
+    %{builder | root: root, current: path, table: open_table(root, path)}
   end
 
   @spec define_array_table(t, [String.t()]) :: t
   def define_array_table(%__MODULE__{} = builder, path) do
     root = builder |> close() |> ensure_array_table(path)
-    %{builder | root: root, current: path, table: fetch_table(root, path)}
+    %{builder | root: root, current: path, table: []}
+  end
+
+  # New tables usually contain distinct keys. Build their map once, falling
+  # back to normal lookups on a repeated prefix or before list searches get costly.
+  @pair_limit 32
+  defp open_table(root, path) do
+    case fetch_table(root, path) do
+      %Table{data: data} when map_size(data) == 0 -> []
+      table -> table
+    end
+  end
+
+  defp materialize([], :explicit), do: %Table{kind: :explicit}
+  defp materialize(%Table{kind: kind} = table, kind), do: table
+  defp materialize(%Table{} = table, kind), do: %{table | kind: kind}
+
+  defp materialize(pairs, kind) do
+    nested? = Enum.any?(pairs, fn {_, value} -> is_struct(value, Table) end)
+    %Table{kind: kind, data: :maps.from_list(pairs), nested?: nested?}
   end
 
   @spec put_value(t, [String.t()], any) :: t
@@ -34,40 +54,24 @@ defmodule TomlElixir.Parser.Builder do
     %{builder | table: put_value_in(builder.table, path, value, false)}
   end
 
-  @type inline :: [{String.t(), term}] | Table.t()
-  @inline_pair_limit 16
+  @spec put_inline_value(open_table, [String.t()], term) :: open_table
+  def put_inline_value(table, path, value), do: put_value_in(table, path, value, true)
 
-  # Flat inline tables can build their map once. Bound the list search so duplicate
-  # checks stay cheap, and switch to the table builder when a path needs validation.
-  @spec put_inline_value(inline, [String.t()], term) :: inline
-  def put_inline_value(pairs, [key], value)
-      when is_list(pairs) and length(pairs) < @inline_pair_limit and not is_struct(value, Table) do
-    if List.keymember?(pairs, key, 0), do: Error.raise("Duplicate key #{key}")
-    [{key, value} | pairs]
-  end
-
-  def put_inline_value(pairs, path, value) when is_list(pairs) do
-    put_value_in(%Table{kind: :inline, data: :maps.from_list(pairs)}, path, value, true)
-  end
-
-  def put_inline_value(%Table{} = table, path, value) do
-    put_value_in(table, path, value, true)
-  end
-
-  @spec finish_inline(inline) :: Table.t()
-  def finish_inline(pairs) when is_list(pairs), do: %Table{kind: :frozen, data: :maps.from_list(pairs)}
-  def finish_inline(%Table{} = table), do: %{table | kind: :frozen}
+  @spec finish_inline(open_table) :: Table.t()
+  def finish_inline(table), do: materialize(table, :frozen)
 
   @spec to_map(t) :: map
   def to_map(%__MODULE__{} = builder) do
     builder |> close() |> Table.to_map()
   end
 
-  defp close(%__MODULE__{root: nil, table: table}), do: table
-  defp close(%__MODULE__{root: root, current: path, table: table}), do: replace_table(root, path, table)
+  defp close(%__MODULE__{root: nil, table: table}), do: materialize(table, :explicit)
+
+  defp close(%__MODULE__{root: root, current: path, table: table}),
+    do: replace_table(root, path, materialize(table, :explicit))
 
   # Headers resolve through the most recent entry of an array of tables, matching
-  # the navigation used by `ensure_table/3` and `ensure_array_table/3`.
+  # the navigation used by `ensure_table/2` and `ensure_array_table/3`.
   defp fetch_table(%Table{} = table, []), do: table
 
   defp fetch_table(%Table{data: data}, [key | tail]) do
@@ -210,6 +214,16 @@ defmodule TomlElixir.Parser.Builder do
     end
   end
 
+  defp put_value_in(pairs, [key | tail] = path, value, inline?) when is_list(pairs) do
+    if length(pairs) < @pair_limit and not List.keymember?(pairs, key, 0) do
+      child = if tail == [], do: value, else: dotted_value(tail, value, inline?)
+      [{key, child} | pairs]
+    else
+      table = materialize(pairs, if(inline?, do: :inline, else: :explicit))
+      put_value_in(table, path, value, inline?)
+    end
+  end
+
   defp put_value_in(%Table{} = table, [], _value, _allow_inline?) do
     table
   end
@@ -231,9 +245,7 @@ defmodule TomlElixir.Parser.Builder do
 
     case Map.fetch(table.data, key) do
       :error ->
-        child = if allow_inline?, do: %Table{kind: :inline}, else: %Table{kind: :dotted}
-        updated_child = put_value_in(child, tail, value, allow_inline?)
-        Table.put(table, key, updated_child)
+        Table.put(table, key, dotted_value(tail, value, allow_inline?))
 
       {:ok, %Table{} = existing} ->
         assert_mutable!(existing, allow_inline?)
@@ -251,6 +263,11 @@ defmodule TomlElixir.Parser.Builder do
       {:ok, _value} ->
         Error.raise("Key #{Enum.join([key | tail], ".")} is not a table")
     end
+  end
+
+  defp dotted_value(path, value, inline?) do
+    child = if inline?, do: %Table{kind: :inline}, else: %Table{kind: :dotted}
+    put_value_in(child, path, value, inline?)
   end
 
   defp assert_mutable!(%Table{kind: :frozen}, _allow_inline) do
