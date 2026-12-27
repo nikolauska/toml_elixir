@@ -220,6 +220,8 @@ defmodule TomlElixir.Parser.Document do
 
   defp parse_array_values(%State{} = state, pos, acc) do
     {pos, value} = parse_value(state, pos)
+    # Array elements cannot be extended by later keys, so discard table metadata now.
+    value = if is_struct(value, Table), do: Table.to_map(value), else: value
     pos = skip_array_ws(state, pos)
 
     case State.peek_byte(state, pos) do

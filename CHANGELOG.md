@@ -3,6 +3,7 @@
 ### Performance
 
 * **Decoding**: Reduced temporary allocations when scanning keys, strings, and scalar values.
+* **Table Decoding**: Reuse completed arrays and leaf maps and store less validation metadata per table.
 
 ## 3.3.0 (2026-10-26)
 
