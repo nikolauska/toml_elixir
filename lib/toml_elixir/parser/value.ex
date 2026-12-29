@@ -104,15 +104,19 @@ defmodule TomlElixir.Parser.Value do
 
   defp pair(a, b), do: (a - ?0) * 10 + (b - ?0)
 
-  # Construct calendar values from the fields already matched by the TOML grammar.
-  # The calendar constructors still validate dates and clock ranges.
+  # Four digits already constrain the ISO year. Compare the day directly
+  # with the calendar limit to avoid building a range for each date.
   defp parse_datetime(<<y1, y2, y3, y4, ?-, m1, m2, ?-, d1, d2, rest::binary>>, spec)
        when is_digit_pair(y1, y2) and is_digit_pair(y3, y4) and is_digit_pair(m1, m2) and is_digit_pair(d1, d2) do
     year = pair(y1, y2) * 100 + pair(y3, y4)
 
-    case Date.new(year, pair(m1, m2), pair(d1, d2)) do
-      {:ok, date} -> date_suffix(rest, date, spec)
-      _ -> :error
+    month = pair(m1, m2)
+    day = pair(d1, d2)
+
+    if month in 1..12 and day >= 1 and day <= Calendar.ISO.days_in_month(year, month) do
+      date_suffix(rest, %Date{year: year, month: month, day: day}, spec)
+    else
+      :error
     end
   end
 

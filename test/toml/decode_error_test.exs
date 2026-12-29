@@ -15,6 +15,16 @@ defmodule TomlElixir.DecodeErrorTest do
     {error.reason, error.line, error.column, error.offset}
   end
 
+  test "date validation handles leap centuries and rejects out-of-range fields" do
+    for date <- ["0000-02-29", "2000-02-29", "9999-12-31"] do
+      assert TomlElixir.decode!("x = " <> date) == %{"x" => Date.from_iso8601!(date)}
+    end
+
+    for date <- ["1900-02-29", "2000-00-01", "2000-13-01", "2000-01-00", "2000-04-31"] do
+      assert location("x = " <> date) == {"Invalid value " <> date, 1, 5, 4}
+    end
+  end
+
   test "collection errors point at the first unexpected byte after an element" do
     assert location("x = [1  2]") == {"Expected ]", 1, 9, 8}
     assert location("x = {a = 1  b = 2}") == {"Expected }", 1, 13, 12}
