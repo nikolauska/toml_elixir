@@ -3,6 +3,16 @@ defmodule TomlElixir.Parser.TableTest do
 
   alias TomlElixir.Parser.Builder
 
+  test "dotted assignments preserve empty, quoted and long path segments in order" do
+    for size <- 1..12 do
+      keys = Enum.take(["", "a.b" | Enum.map(1..10, &"k#{&1}")], size)
+      path = Enum.map_join(keys, " . ", &inspect/1)
+      expected = Enum.reduce(Enum.reverse(keys), 1, fn key, value -> %{key => value} end)
+      assert TomlElixir.decode!(path <> " = 1") == expected
+      assert TomlElixir.decode!("x = {" <> path <> " = 1}") == %{"x" => expected}
+    end
+  end
+
   test "single keys and dotted paths use the same duplicate checks" do
     table = Builder.put_value([], "server", 1)
 

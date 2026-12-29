@@ -58,7 +58,7 @@ defmodule TomlElixir.Parser.Document do
   end
 
   defp parse_pair(state, start, builder, table, line, items) do
-    {pos, key} = parse_key_part(state, start, [])
+    {pos, key} = parse_key_part(state, start)
     pos = expect_char(state, pos, ?=)
     pos = skip_spaces(state, pos)
     value_start = pos
@@ -105,27 +105,46 @@ defmodule TomlElixir.Parser.Document do
   # comments, and scalar spans as decoding.
   @doc false
   def parse_key(%State{} = state, pos) do
-    {pos, key} = parse_key_part(state, skip_spaces(state, pos), [])
+    {pos, key} = parse_key_part(state, skip_spaces(state, pos))
     {pos, List.wrap(key)}
   end
 
-  # Only dotted assignments need a path. Headers and lossless items always
-  # expect a list, so wrap simple keys at those boundaries.
-  defp parse_key_tail(state, pos, part, parts) do
+  # Most dotted keys have two or three segments. Keep their prefix in
+  # arguments so only longer paths need a temporary reversed list.
+  defp parse_key_tail(state, pos, part, first, second, rest) do
     pos = skip_spaces(state, pos)
 
     case State.peek_byte(state, pos) do
-      ?. -> parse_key_part(state, skip_spaces(state, pos + 1), [part | parts])
-      _ when parts == [] -> {pos, part}
-      _ -> {pos, :lists.reverse(parts, [part])}
+      ?. ->
+        next = skip_spaces(state, pos + 1)
+
+        cond do
+          is_nil(first) -> parse_key_part(state, next, part, nil, [])
+          is_nil(second) -> parse_key_part(state, next, first, part, [])
+          true -> parse_key_part(state, next, first, second, [part | rest])
+        end
+
+      _ when is_nil(first) ->
+        {pos, part}
+
+      _ when is_nil(second) ->
+        {pos, [first, part]}
+
+      _ when rest == [] ->
+        {pos, [first, second, part]}
+
+      _ ->
+        {pos, [first, second | :lists.reverse(rest, [part])]}
     end
   end
 
-  defp parse_key_part(%State{input: input} = state, pos, parts) do
+  defp parse_key_part(state, pos), do: parse_key_part(state, pos, nil, nil, [])
+
+  defp parse_key_part(%State{input: input} = state, pos, first, second, rest) do
     case State.peek_byte(state, pos) do
       quote when quote in [?", ?'] ->
         {pos, value} = Strings.parse(state, pos, quote, :key)
-        parse_key_tail(state, pos, value, parts)
+        parse_key_tail(state, pos, value, first, second, rest)
 
       _ ->
         stop = bare_key_end(input, pos)
@@ -135,7 +154,7 @@ defmodule TomlElixir.Parser.Document do
         end
 
         token = input |> :binary.part(pos, stop - pos) |> State.detach()
-        parse_key_tail(state, stop, token, parts)
+        parse_key_tail(state, stop, token, first, second, rest)
     end
   end
 
@@ -258,7 +277,7 @@ defmodule TomlElixir.Parser.Document do
   end
 
   defp parse_inline_table_pairs(%State{} = state, start, table) do
-    {pos, key} = parse_key_part(state, start, [])
+    {pos, key} = parse_key_part(state, start)
     pos = skip_inline_ws(state, pos)
     pos = expect_char(state, pos, ?=)
     pos = skip_inline_ws(state, pos)
