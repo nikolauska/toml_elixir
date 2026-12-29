@@ -41,7 +41,7 @@ defmodule TomlElixir.Parser.Builder do
   defp materialize(%Table{} = table, kind), do: %{table | kind: kind}
 
   defp materialize(pairs, kind) do
-    nested? = Enum.any?(pairs, fn {_, value} -> is_struct(value, Table) end)
+    nested? = Enum.any?(pairs, fn {_, value} -> Table.nested?(value) end)
     %Table{kind: kind, data: :maps.from_list(pairs), nested?: nested?}
   end
 
@@ -89,7 +89,7 @@ defmodule TomlElixir.Parser.Builder do
   defp ensure_table(%Table{} = table, [key]) do
     assert_mutable!(table, false)
 
-    case Map.fetch(table.data, key) do
+    case Table.fetch(table, key) do
       :error ->
         new_table = %Table{kind: :explicit}
         Table.put(table, key, new_table)
@@ -119,7 +119,7 @@ defmodule TomlElixir.Parser.Builder do
   defp ensure_table(%Table{} = table, [key | tail]) do
     assert_mutable!(table, false)
 
-    case Map.fetch(table.data, key) do
+    case Table.fetch(table, key) do
       :error ->
         child = %Table{}
         updated_child = ensure_table(child, tail)
@@ -157,7 +157,7 @@ defmodule TomlElixir.Parser.Builder do
   defp ensure_array_table(%Table{} = table, [key], _opts) do
     assert_mutable!(table, false)
 
-    case Map.fetch(table.data, key) do
+    case Table.fetch(table, key) do
       :error ->
         new_table = %Table{kind: :explicit}
         Table.put(table, key, %ArrayTable{items: [new_table]})
@@ -177,7 +177,7 @@ defmodule TomlElixir.Parser.Builder do
   defp ensure_array_table(%Table{} = table, [key | tail], opts) do
     assert_mutable!(table, false)
 
-    case Map.fetch(table.data, key) do
+    case Table.fetch(table, key) do
       :error ->
         child = %Table{}
         updated_child = ensure_array_table(child, tail, opts)
@@ -234,7 +234,7 @@ defmodule TomlElixir.Parser.Builder do
   defp put_value_in(%Table{} = table, [key | tail], value, allow_inline?) do
     assert_mutable!(table, allow_inline?)
 
-    case Map.fetch(table.data, key) do
+    case Table.fetch(table, key) do
       :error ->
         Table.put(table, key, dotted_value(tail, value, allow_inline?))
 
@@ -257,8 +257,7 @@ defmodule TomlElixir.Parser.Builder do
   end
 
   defp dotted_value(path, value, inline?) do
-    child = if inline?, do: %Table{kind: :inline}, else: %Table{kind: :dotted}
-    put_value_in(child, path, value, inline?)
+    Table.path(path, value, if(inline?, do: :inline, else: :dotted))
   end
 
   defp assert_mutable!(%Table{kind: :frozen}, _allow_inline) do

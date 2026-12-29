@@ -7,7 +7,7 @@
 ### Performance
 
 * **Decoding**: Reduced temporary allocations when scanning keys, strings, and scalar values. Plain strings skip the segment list. Dotted keys now build their paths directly, and space-separated datetimes use a single source slice.
-* **Table Decoding**: Reuse completed arrays and leaf maps, store less validation metadata, and build small tables in one step when their keys have distinct first segments. Reuse header state across assignments in the same table.
+* **Table Decoding**: Reuse completed arrays and leaf maps, store less validation metadata, and build small tables in one step when their keys have distinct first segments. Defer building nested maps for dotted keys until needed. Reuse header state across assignments in the same table.
 * **Scalar Parsing**: Classify numbers in one pass, skip redundant digit checks for prefixed integers, and construct dates and times directly from their numeric fields.
 * **Document Parsing**: Capture formatting during decoding and expand arrays and inline tables only when editing them.
 

@@ -3,6 +3,23 @@ defmodule TomlElixir.Parser.TableTest do
 
   alias TomlElixir.Parser.Builder
 
+  test "headers can extend a dotted path without redefining its tables" do
+    source = "a.b.c = 1\n[a.b.child]\nx = 2\n[[a.b.items]]\ny = 3"
+    assert TomlElixir.decode!(source) == %{"a" => %{"b" => %{"c" => 1, "child" => %{"x" => 2}, "items" => [%{"y" => 3}]}}}
+    assert {:error, %{reason: "Table b already defined"}} = TomlElixir.decode("a.b.c = 1\n[a.b]")
+  end
+
+  test "a dotted path keeps its tail intact until a sibling needs the same table" do
+    tail = String.split("http.limits.requests", ".")
+    table = Builder.put_value([], ["server" | tail], 10)
+    assert [{"server", {:path, :dotted, ^tail, 10}}] = table
+
+    table = Builder.put_value(table, ["server", "http", "port"], 80)
+
+    assert Builder.to_map(Builder.new(), table) ==
+             %{"server" => %{"http" => %{"limits" => %{"requests" => 10}, "port" => 80}}}
+  end
+
   test "an open header collects distinct keys before building the map" do
     {builder, table} = Builder.open(Builder.new(), [], :table, ["server"])
 
