@@ -139,6 +139,8 @@ defmodule TomlElixir.Parser.Document do
     end
   end
 
+  @scalar_delimiters [?\s, ?\t, ?\n, ?\r, ?,, ?], ?}, ?#]
+
   defp parse_value(%State{} = state, pos) do
     case State.peek_byte(state, pos) do
       quote when quote in [?", ?'] ->
@@ -150,22 +152,45 @@ defmodule TomlElixir.Parser.Document do
       ?{ ->
         parse_inline_table(state, pos)
 
+      digit when digit in ?0..?9 ->
+        decimal(state, pos, pos + 1, digit - ?0, 1)
+
+      sign when sign in [?+, ?-] ->
+        case State.peek_byte(state, pos + 1) do
+          digit when digit in ?0..?9 -> decimal(state, pos, pos + 2, digit - ?0, if(sign == ?-, do: -1, else: 1))
+          _ -> parse_scalar(state, pos, pos)
+        end
+
       _ ->
-        parse_scalar(state, pos)
+        parse_scalar(state, pos, pos)
     end
   end
 
-  defp parse_scalar(%State{} = state, start) do
-    pos = scalar_end(state, start)
-    token = slice(state, start, pos)
+  # Simple integers need no token binary. Resume scanning at the first
+  # non-digit for dates and floats, keeping the original start for errors.
+  defp decimal(state, start, pos, value, sign) do
+    case State.peek_byte(state, pos) do
+      char when char in @scalar_delimiters or is_nil(char) ->
+        {pos, value * sign}
 
-    if token == "" do
+      digit when digit in ?0..?9 and value != 0 and pos - start < 18 ->
+        decimal(state, start, pos + 1, value * 10 + (digit - ?0), sign)
+
+      _ ->
+        parse_scalar(state, start, pos)
+    end
+  end
+
+  defp parse_scalar(state, start, cursor) do
+    pos = scalar_end(state, start, cursor)
+
+    if pos == start do
       Error.raise("Invalid value", pos)
     end
 
     value =
       try do
-        Value.parse_scalar(token, state.spec)
+        Value.parse_scalar(slice(state, start, pos), state.spec)
       rescue
         error in Error -> Error.reraise_at(error, start, __STACKTRACE__)
       end
@@ -174,8 +199,10 @@ defmodule TomlElixir.Parser.Document do
   end
 
   @doc false
-  def scalar_end(%State{input: input} = state, start) do
-    pos = value_end(input, start)
+  def scalar_end(state, start), do: scalar_end(state, start, start)
+
+  defp scalar_end(%State{input: input} = state, start, cursor) do
+    pos = value_end(input, cursor)
 
     # A space only belongs to the token when it separates a date and a time.
     # Check offsets before slicing so a datetime needs just one binary.
@@ -364,7 +391,7 @@ defmodule TomlElixir.Parser.Document do
 
   defp value_end(input, pos) when pos < byte_size(input) do
     case :binary.at(input, pos) do
-      char when char in [?\s, ?\t, ?\n, ?\r, ?,, ?], ?}, ?#] -> pos
+      char when char in @scalar_delimiters -> pos
       _ -> value_end(input, pos + 1)
     end
   end

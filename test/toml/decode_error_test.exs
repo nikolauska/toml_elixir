@@ -2,6 +2,13 @@ defmodule TomlElixir.DecodeErrorTest do
   use ExUnit.Case, async: true
 
   alias TomlElixir.Parser.Error
+  alias TomlElixir.Parser.Value
+
+  test "integer parsing respects token boundaries and falls back for other scalar syntax" do
+    for token <- ["0", "-0", "+42", "-12345", "123456789012345678901", "0xFF", "1_000", "1e2", "1.5", "2024-02-29"] do
+      assert TomlElixir.decode!("x=[#{token},9]") == %{"x" => [Value.parse_scalar(token), 9]}
+    end
+  end
 
   defp location(toml) do
     assert {:error, %Error{} = error} = TomlElixir.decode(toml)
