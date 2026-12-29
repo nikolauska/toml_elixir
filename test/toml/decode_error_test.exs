@@ -25,6 +25,18 @@ defmodule TomlElixir.DecodeErrorTest do
     end
   end
 
+  test "a minus in an exponent is not a date separator" do
+    assert TomlElixir.decode!("x = 1.2e-00010") == %{"x" => 1.2e-10}
+  end
+
+  test "fixed literals must end at a scalar boundary" do
+    for literal <- ~w(true false inf +inf -inf nan +nan -nan) do
+      assert TomlElixir.decode!("x = " <> literal <> "#end") == %{"x" => Value.parse_scalar(literal)}
+      token = literal <> "0"
+      assert location("x = [" <> token <> "]") == {"Invalid value " <> token, 1, 6, 5}
+    end
+  end
+
   test "date validation handles leap centuries and rejects out-of-range fields" do
     for date <- ["0000-02-29", "2000-02-29", "9999-12-31"] do
       assert TomlElixir.decode!("x = " <> date) == %{"x" => Date.from_iso8601!(date)}

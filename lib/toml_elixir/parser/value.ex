@@ -8,6 +8,17 @@ defmodule TomlElixir.Parser.Value do
 
   @spec parse_scalar(String.t(), atom) :: any
   def parse_scalar(token, spec \\ :"1.1.0") do
+    # A colon or two date separators rule out numeric syntax. A single
+    # minus could still belong to an exponent such as 1.2e-10.
+    if (byte_size(token) >= 5 and :binary.at(token, 2) == ?:) or
+         (byte_size(token) >= 10 and :binary.at(token, 4) == ?- and :binary.at(token, 7) == ?-) do
+      datetime_or_special(token, spec)
+    else
+      parse_number_or_literal(token, spec)
+    end
+  end
+
+  defp parse_number_or_literal(token, spec) do
     case scalar_kind(token) do
       boolean when is_boolean(boolean) -> boolean
       base when is_integer(base) -> prefixed_integer(token, base)

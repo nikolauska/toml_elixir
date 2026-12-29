@@ -9,7 +9,7 @@
 * **Decoding**: Reduced temporary allocations when scanning keys, strings, and scalar values. Plain strings skip the segment list. Multiline strings keep line feeds and embedded quotes in the same source slice. Simple assignments skip the key path list. Dotted keys now build their paths directly, and space-separated datetimes use a single source slice.
 * **Collection Parsing**: Skip repeated delimiter checks for arrays and inline tables, and restore arrays of tables to source order while converting their entries.
 * **Table Decoding**: Reuse completed arrays and leaf maps, store less validation metadata, and build small tables in one step when their keys have distinct first segments. Defer building nested maps for dotted keys until needed. Reuse header state across assignments in the same table.
-* **Scalar Parsing**: Parse short decimal integers directly from the input, classify other numbers in one pass, skip redundant digit checks for prefixed integers, and construct dates and times directly from their numeric fields. Date validation skips temporary ranges, and datetimes no longer require intermediate date and time structs.
+* **Scalar Parsing**: Parse short decimal integers directly from the input, skip numeric classification for dates and times, classify other numbers in one pass, skip redundant digit checks for prefixed integers, and construct dates and times directly from their numeric fields. Date validation skips temporary ranges, and datetimes no longer require intermediate date and time structs.
 * **Document Parsing**: Capture formatting during decoding and expand arrays and inline tables only when editing them.
 
 ## 3.3.0 (2026-10-26)
