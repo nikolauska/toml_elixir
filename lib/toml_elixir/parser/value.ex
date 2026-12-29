@@ -114,7 +114,7 @@ defmodule TomlElixir.Parser.Value do
     day = pair(d1, d2)
 
     if month in 1..12 and day >= 1 and day <= Calendar.ISO.days_in_month(year, month) do
-      date_suffix(rest, %Date{year: year, month: month, day: day}, spec)
+      date_suffix(rest, year, month, day, spec)
     else
       :error
     end
@@ -122,9 +122,13 @@ defmodule TomlElixir.Parser.Value do
 
   defp parse_datetime(token, spec), do: parse_time(token, nil, spec)
 
-  defp date_suffix("", date, _spec), do: {:ok, date}
-  defp date_suffix(<<sep, time::binary>>, date, spec) when sep in [?T, ?t, ?\s], do: parse_time(time, date, spec)
-  defp date_suffix(_, _, _), do: :error
+  # Keep date fields together until the suffix determines the result type.
+  # A datetime needs neither a temporary Date nor a temporary Time.
+  defp date_suffix("", y, m, d, _spec), do: {:ok, %Date{year: y, month: m, day: d}}
+
+  defp date_suffix(<<sep, time::binary>>, y, m, d, spec) when sep in [?T, ?t, ?\s], do: parse_time(time, {y, m, d}, spec)
+
+  defp date_suffix(_, _, _, _, _), do: :error
 
   defp parse_time(<<h1, h2, ?:, m1, m2, ?:, s1, s2, rest::binary>>, date, spec)
        when is_digit_pair(h1, h2) and is_digit_pair(m1, m2) and is_digit_pair(s1, s2) do
@@ -134,12 +138,12 @@ defmodule TomlElixir.Parser.Value do
         _ -> {{0, 0}, rest}
       end
 
-    finish_time(Time.new(pair(h1, h2), pair(m1, m2), pair(s1, s2), fraction), date, offset)
+    finish_time(date, offset, pair(h1, h2), pair(m1, m2), pair(s1, s2), fraction)
   end
 
   defp parse_time(<<h1, h2, ?:, m1, m2, offset::binary>>, date, :"1.1.0")
        when is_digit_pair(h1, h2) and is_digit_pair(m1, m2) do
-    finish_time(Time.new(pair(h1, h2), pair(m1, m2), 0), date, offset)
+    finish_time(date, offset, pair(h1, h2), pair(m1, m2), 0, {0, 0})
   end
 
   defp parse_time(_, _, _), do: :error
@@ -157,12 +161,33 @@ defmodule TomlElixir.Parser.Value do
     {{micros, precision}, offset}
   end
 
-  defp finish_time({:ok, time}, nil, ""), do: {:ok, time}
-  defp finish_time({:ok, _}, nil, _offset), do: :error
-  defp finish_time({:ok, time}, date, ""), do: NaiveDateTime.new(date, time)
-  defp finish_time({:ok, time}, date, zone) when zone in ["Z", "z"], do: DateTime.new(date, time, "Etc/UTC")
+  defp finish_time(_, _, hour, minute, second, _) when hour >= 24 or minute >= 60 or second >= 60, do: :error
 
-  defp finish_time({:ok, time}, date, <<sign, h1, h2, ?:, m1, m2>>)
+  defp finish_time(nil, "", hour, minute, second, fraction),
+    do: {:ok, %Time{hour: hour, minute: minute, second: second, microsecond: fraction}}
+
+  defp finish_time({y, m, d}, "", hour, minute, second, fraction) do
+    {:ok, %NaiveDateTime{year: y, month: m, day: d, hour: hour, minute: minute, second: second, microsecond: fraction}}
+  end
+
+  defp finish_time({y, m, d}, zone, hour, minute, second, fraction) when zone in ["Z", "z"] do
+    {:ok,
+     %DateTime{
+       year: y,
+       month: m,
+       day: d,
+       hour: hour,
+       minute: minute,
+       second: second,
+       microsecond: fraction,
+       time_zone: "Etc/UTC",
+       zone_abbr: "UTC",
+       utc_offset: 0,
+       std_offset: 0
+     }}
+  end
+
+  defp finish_time({_, _, _} = date, <<sign, h1, h2, ?:, m1, m2>>, hour, minute, second, fraction)
        when sign in [?+, ?-] and is_digit_pair(h1, h2) and is_digit_pair(m1, m2) do
     hours = pair(h1, h2)
     minutes = pair(m1, m2)
@@ -170,15 +195,14 @@ defmodule TomlElixir.Parser.Value do
     if hours < 24 and minutes < 60 do
       # The offset describes local time relative to UTC, so undo it for the result.
       seconds = (hours * 60 + minutes) * if(sign == ?+, do: -60, else: 60)
-      {since_midnight, _} = Time.to_seconds_after_midnight(time)
-      local = Date.to_gregorian_days(date) * 86_400 + since_midnight
-      {:ok, DateTime.from_gregorian_seconds(local + seconds, time.microsecond)}
+      local = :calendar.datetime_to_gregorian_seconds({date, {hour, minute, second}})
+      {:ok, DateTime.from_gregorian_seconds(local + seconds, fraction)}
     else
       :error
     end
   end
 
-  defp finish_time(_, _, _), do: :error
+  defp finish_time(_, _, _, _, _, _), do: :error
 
   defp integer_digits(digits) do
     case :binary.match(digits, "_") do

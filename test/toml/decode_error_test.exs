@@ -15,6 +15,16 @@ defmodule TomlElixir.DecodeErrorTest do
     {error.reason, error.line, error.column, error.offset}
   end
 
+  test "datetime construction preserves fractional precision and validates clock fields" do
+    assert TomlElixir.decode!("x = 2024-02-29t23:59:59.10z") == %{"x" => ~U[2024-02-29 23:59:59.10Z]}
+    assert TomlElixir.decode!("x = 2024-02-29T23:59:59.10") == %{"x" => ~N[2024-02-29 23:59:59.10]}
+
+    for time <- ["24:00:00", "12:60:00", "12:00:60"], zone <- ["", "Z", "-01:30"] do
+      token = "2024-02-29T" <> time <> zone
+      assert location("x = " <> token) == {"Invalid value " <> token, 1, 5, 4}
+    end
+  end
+
   test "date validation handles leap centuries and rejects out-of-range fields" do
     for date <- ["0000-02-29", "2000-02-29", "9999-12-31"] do
       assert TomlElixir.decode!("x = " <> date) == %{"x" => Date.from_iso8601!(date)}
