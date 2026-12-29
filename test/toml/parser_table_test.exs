@@ -3,6 +3,16 @@ defmodule TomlElixir.Parser.TableTest do
 
   alias TomlElixir.Parser.Builder
 
+  test "single keys and dotted paths use the same duplicate checks" do
+    table = Builder.put_value([], "server", 1)
+
+    assert_raise TomlElixir.Parser.Error, ~r/Duplicate key server/, fn ->
+      Builder.put_value(table, ["server"], 2)
+    end
+
+    assert Builder.to_map(Builder.new(), table) == %{"server" => 1}
+  end
+
   test "headers can extend a dotted path without redefining its tables" do
     source = "a.b.c = 1\n[a.b.child]\nx = 2\n[[a.b.items]]\ny = 3"
     assert TomlElixir.decode!(source) == %{"a" => %{"b" => %{"c" => 1, "child" => %{"x" => 2}, "items" => [%{"y" => 3}]}}}

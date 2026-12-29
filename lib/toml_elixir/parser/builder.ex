@@ -45,10 +45,12 @@ defmodule TomlElixir.Parser.Builder do
     %Table{kind: kind, data: :maps.from_list(pairs), nested?: nested?}
   end
 
-  @spec put_value(open_table, [String.t()], term) :: open_table
+  @type key_path :: String.t() | [String.t()]
+
+  @spec put_value(open_table, key_path, term) :: open_table
   def put_value(table, path, value), do: put_value_in(table, path, value, false)
 
-  @spec put_inline_value(open_table, [String.t()], term) :: open_table
+  @spec put_inline_value(open_table, key_path, term) :: open_table
   def put_inline_value(table, path, value), do: put_value_in(table, path, value, true)
 
   @spec finish_inline(open_table) :: Table.t()
@@ -205,7 +207,13 @@ defmodule TomlElixir.Parser.Builder do
     end
   end
 
-  defp put_value_in(pairs, [key | tail] = path, value, inline?) when is_list(pairs) do
+  defp put_value_in(pairs, path, value, inline?) when is_list(pairs) do
+    {key, tail} =
+      case path do
+        [key | tail] -> {key, tail}
+        key when is_binary(key) -> {key, []}
+      end
+
     if length(pairs) < @pair_limit and not List.keymember?(pairs, key, 0) do
       child = if tail == [], do: value, else: dotted_value(tail, value, inline?)
       [{key, child} | pairs]
@@ -220,6 +228,10 @@ defmodule TomlElixir.Parser.Builder do
   end
 
   defp put_value_in(%Table{} = table, [key], value, allow_inline?) do
+    put_value_in(table, key, value, allow_inline?)
+  end
+
+  defp put_value_in(%Table{} = table, key, value, allow_inline?) when is_binary(key) do
     assert_mutable!(table, allow_inline?)
 
     if Map.has_key?(table.data, key) do

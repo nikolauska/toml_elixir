@@ -77,7 +77,7 @@ defmodule TomlElixir.Parser.Document do
       if items do
         raw = slice(state, value_start, pos)
         node = if :binary.first(raw) in [?[, ?{], do: {:collection, raw, state.spec}, else: {:raw, raw}
-        [{:pair, key, slice(state, line, value_start), node, slice(state, pos, stop)} | items]
+        [{:pair, List.wrap(key), slice(state, line, value_start), node, slice(state, pos, stop)} | items]
       end
 
     parse_document(state, stop, builder, table, items)
@@ -104,17 +104,20 @@ defmodule TomlElixir.Parser.Document do
   # with `TomlElixir.Document.Parser` so the lossless parser accepts exactly the same keys,
   # comments, and scalar spans as decoding.
   @doc false
-  def parse_key(%State{} = state, pos), do: parse_key_part(state, skip_spaces(state, pos), [])
+  def parse_key(%State{} = state, pos) do
+    {pos, key} = parse_key_part(state, skip_spaces(state, pos), [])
+    {pos, List.wrap(key)}
+  end
 
-  # Pass each segment straight to the next step so only the complete path needs
-  # a result tuple. A single key also needs no reversed copy.
-  defp parse_key_tail(state, pos, parts) do
+  # Only dotted assignments need a path. Headers and lossless items always
+  # expect a list, so wrap simple keys at those boundaries.
+  defp parse_key_tail(state, pos, part, parts) do
     pos = skip_spaces(state, pos)
 
     case State.peek_byte(state, pos) do
-      ?. -> parse_key_part(state, skip_spaces(state, pos + 1), parts)
-      _ when tl(parts) == [] -> {pos, parts}
-      _ -> {pos, Enum.reverse(parts)}
+      ?. -> parse_key_part(state, skip_spaces(state, pos + 1), [part | parts])
+      _ when parts == [] -> {pos, part}
+      _ -> {pos, :lists.reverse(parts, [part])}
     end
   end
 
@@ -122,7 +125,7 @@ defmodule TomlElixir.Parser.Document do
     case State.peek_byte(state, pos) do
       quote when quote in [?", ?'] ->
         {pos, value} = Strings.parse(state, pos, quote, :key)
-        parse_key_tail(state, pos, [value | parts])
+        parse_key_tail(state, pos, value, parts)
 
       _ ->
         stop = bare_key_end(input, pos)
@@ -132,7 +135,7 @@ defmodule TomlElixir.Parser.Document do
         end
 
         token = input |> :binary.part(pos, stop - pos) |> State.detach()
-        parse_key_tail(state, stop, [token | parts])
+        parse_key_tail(state, stop, token, parts)
     end
   end
 
