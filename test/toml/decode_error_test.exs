@@ -8,6 +8,11 @@ defmodule TomlElixir.DecodeErrorTest do
     {error.reason, error.line, error.column, error.offset}
   end
 
+  test "collection errors point at the first unexpected byte after an element" do
+    assert location("x = [1  2]") == {"Expected ]", 1, 9, 8}
+    assert location("x = {a = 1  b = 2}") == {"Expected }", 1, 13, 12}
+  end
+
   test "distinguishes control characters in basic and literal strings" do
     assert location("a = \"x\0\"") == {"Control character in string", 1, 7, 6}
     assert location("a = 'x\0'") == {"Control character in literal string", 1, 7, 6}

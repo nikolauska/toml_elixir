@@ -186,18 +186,11 @@ defmodule TomlElixir.Parser.Document do
     end
   end
 
-  defp parse_array(%State{} = state, pos) do
-    pos = expect_prefix(state, pos, "[")
-    pos = skip_array_ws(state, pos)
-
-    if State.peek_byte(state, pos) == ?] do
-      {pos + 1, []}
-    else
-      {pos, values} = parse_array_values(state, pos, [])
-      pos = skip_array_ws(state, pos)
-      pos = expect_prefix(state, pos, "]")
-      {pos, Enum.reverse(values)}
-    end
+  # parse_value already matched the opening delimiter. Finish each collection
+  # at the closing byte so whitespace and delimiters are only checked once.
+  defp parse_array(state, pos) do
+    pos = skip_array_ws(state, pos + 1)
+    if State.peek_byte(state, pos) == ?], do: {pos + 1, []}, else: parse_array_values(state, pos, [])
   end
 
   defp parse_array_values(%State{} = state, pos, acc) do
@@ -211,32 +204,31 @@ defmodule TomlElixir.Parser.Document do
         pos = skip_array_ws(state, pos + 1)
 
         if State.peek_byte(state, pos) == ?] do
-          {pos, [value | acc]}
+          {pos + 1, :lists.reverse(acc, [value])}
         else
           parse_array_values(state, pos, [value | acc])
         end
 
+      ?] ->
+        {pos + 1, :lists.reverse(acc, [value])}
+
       _ ->
-        {pos, [value | acc]}
+        Error.raise("Expected ]", pos)
     end
   end
 
   defp parse_inline_table(%State{} = state, pos) do
-    pos = expect_prefix(state, pos, "{")
-    pos = skip_inline_ws(state, pos)
+    pos = skip_inline_ws(state, pos + 1)
 
     if State.peek_byte(state, pos) == ?} do
       {pos + 1, %Table{kind: :inline}}
     else
-      {pos, table} = parse_inline_table_pairs(state, pos, [])
-      pos = skip_inline_ws(state, pos)
-      pos = expect_prefix(state, pos, "}")
-      {pos, Builder.finish_inline(table)}
+      parse_inline_table_pairs(state, pos, [])
     end
   end
 
   defp parse_inline_table_pairs(%State{} = state, start, table) do
-    {pos, key} = parse_key(state, start)
+    {pos, key} = parse_key_part(state, start, [])
     pos = skip_inline_ws(state, pos)
     pos = expect_char(state, pos, ?=)
     pos = skip_inline_ws(state, pos)
@@ -257,7 +249,7 @@ defmodule TomlElixir.Parser.Document do
 
         if State.peek_byte(state, pos) == ?} do
           if state.spec == :"1.1.0" do
-            {pos, table}
+            {pos + 1, Builder.finish_inline(table)}
           else
             Error.raise("Trailing comma in inline table", pos)
           end
@@ -265,8 +257,11 @@ defmodule TomlElixir.Parser.Document do
           parse_inline_table_pairs(state, pos, table)
         end
 
+      ?} ->
+        {pos + 1, Builder.finish_inline(table)}
+
       _ ->
-        {pos, table}
+        Error.raise("Expected }", pos)
     end
   end
 

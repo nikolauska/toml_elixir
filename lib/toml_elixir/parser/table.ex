@@ -45,10 +45,9 @@ defmodule TomlElixir.Parser.Table do
   defp normalize_value({:path, _, keys, value}), do: nest(keys, normalize_value(value))
   defp normalize_value(%__MODULE__{} = table), do: to_map(table)
 
-  defp normalize_value(%ArrayTable{} = array_table) do
-    array_table
-    |> ArrayTable.to_list()
-    |> Enum.map(&normalize_value/1)
+  defp normalize_value(%ArrayTable{items: items}) do
+    # Entries are stored newest first, so prepending restores source order.
+    Enum.reduce(items, [], fn table, acc -> [to_map(table) | acc] end)
   end
 
   defp normalize_value(value), do: value
