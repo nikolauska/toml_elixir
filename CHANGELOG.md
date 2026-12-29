@@ -6,6 +6,10 @@
 
 ### Performance
 
+On `bench/fixtures/5mb-mixed.toml`, average decode time fell from 334.71 ms to 143.57 ms (57% less time), and allocations per decode fell from 93.24 MB to 27.28 MB (71% fewer bytes). Benchee reports total allocations per decode. Peak memory was not measured. Results vary by input and machine.
+
+Run `mise x -- mix run bench/decode.exs` to benchmark locally. The final run used Elixir 1.20.4 and Erlang/OTP 29.1.2 on Linux with an AMD Ryzen 9 5900X.
+
 * **Decoding**: Reduced temporary allocations when scanning keys, strings, and scalar values. Plain strings skip the segment list. Multiline strings keep line feeds and embedded quotes in the same source slice. Simple assignments skip the key path list. Two- and three-part dotted keys skip temporary reversed lists, and space-separated datetimes use a single source slice.
 * **Collection Parsing**: Skip repeated delimiter checks for arrays and inline tables, and restore arrays of tables to source order while converting their entries.
 * **Table Decoding**: Reuse completed arrays and leaf maps, store less validation metadata, and build small tables in one step when their keys have distinct first segments. Defer building nested maps for dotted keys until needed. Reuse header state across assignments in the same table.
