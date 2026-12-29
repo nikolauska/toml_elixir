@@ -20,7 +20,7 @@ defmodule TomlElixir.Parser.Strings do
 
   defp content(%State{input: input} = state, start, quote, multiline?, acc) do
     <<_::binary-size(^start), rest::binary>> = input
-    pos = if quote == ?", do: scan_basic(rest, start), else: scan_literal(rest, start)
+    pos = if quote == ?", do: scan_basic(rest, start, multiline?), else: scan_literal(rest, start, multiline?)
     char = State.peek_byte(state, pos)
 
     # A plain string needs just one slice. Only escapes and multiline strings
@@ -36,33 +36,36 @@ defmodule TomlElixir.Parser.Strings do
   defguardp is_control(char) when char <= 0x08 or char in 0x0A..0x1F
 
   # Matching four ordinary bytes per step reduces loop overhead on long strings.
-  # The single-byte clauses handle short tails, tabs, and delimiter boundaries.
+  # Multiline LF and one or two embedded quotes need no transformation,
+  # so keep them in the same source slice until an escape, CR or closing delimiter.
   defguardp plain_basic(char) when char >= 0x20 and char not in [?", ?\\, 0x7F]
 
-  defp scan_basic(<<a, b, c, d, rest::binary>>, pos)
-       when plain_basic(a) and plain_basic(b) and plain_basic(c) and plain_basic(d), do: scan_basic(rest, pos + 4)
+  defp scan_basic(<<a, b, c, d, rest::binary>>, pos, multiline?)
+       when plain_basic(a) and plain_basic(b) and plain_basic(c) and plain_basic(d),
+       do: scan_basic(rest, pos + 4, multiline?)
 
-  defp scan_basic(<<char, _::binary>>, pos) when is_control(char) or char in [?", ?\\, 0x7F], do: pos
-  defp scan_basic(<<_, rest::binary>>, pos), do: scan_basic(rest, pos + 1)
-  defp scan_basic("", pos), do: pos
+  defp scan_basic(<<?", ?", ?", _::binary>>, pos, true), do: pos
+  defp scan_basic(<<char, rest::binary>>, pos, true) when char in [?\n, ?"], do: scan_basic(rest, pos + 1, true)
+  defp scan_basic(<<char, _::binary>>, pos, _) when is_control(char) or char in [?", ?\\, 0x7F], do: pos
+  defp scan_basic(<<_, rest::binary>>, pos, multiline?), do: scan_basic(rest, pos + 1, multiline?)
+  defp scan_basic("", pos, _), do: pos
 
   defguardp plain_literal(char) when char >= 0x20 and char not in [?', 0x7F]
 
-  defp scan_literal(<<a, b, c, d, rest::binary>>, pos)
+  defp scan_literal(<<a, b, c, d, rest::binary>>, pos, multiline?)
        when plain_literal(a) and plain_literal(b) and plain_literal(c) and plain_literal(d),
-       do: scan_literal(rest, pos + 4)
+       do: scan_literal(rest, pos + 4, multiline?)
 
-  defp scan_literal(<<char, _::binary>>, pos) when is_control(char) or char in [?', 0x7F], do: pos
-  defp scan_literal(<<_, rest::binary>>, pos), do: scan_literal(rest, pos + 1)
-  defp scan_literal("", pos), do: pos
+  defp scan_literal(<<?', ?', ?', _::binary>>, pos, true), do: pos
+  defp scan_literal(<<char, rest::binary>>, pos, true) when char in [?\n, ?'], do: scan_literal(rest, pos + 1, true)
+  defp scan_literal(<<char, _::binary>>, pos, _) when is_control(char) or char in [?', 0x7F], do: pos
+  defp scan_literal(<<_, rest::binary>>, pos, multiline?), do: scan_literal(rest, pos + 1, multiline?)
+  defp scan_literal("", pos, _), do: pos
 
   defp delimiter(quote, _state, pos, quote, false, acc), do: {pos + 1, finish(acc)}
 
   defp delimiter(quote, state, pos, quote, true, acc) do
-    case count_quote_run(state, pos, quote, 0) do
-      count when count >= 3 -> close_multiline(pos, count, <<quote>>, acc)
-      _ -> content(state, pos + 1, quote, true, [<<quote>> | acc])
-    end
+    close_multiline(pos, count_quote_run(state, pos + 3, quote, 3), <<quote>>, acc)
   end
 
   defp delimiter(?\\, state, pos, ?", multiline?, acc) do
@@ -70,8 +73,8 @@ defmodule TomlElixir.Parser.Strings do
     content(state, pos, ?", multiline?, [segment | acc])
   end
 
-  defp delimiter(char, state, pos, quote, true, acc) when char in [?\r, ?\n] do
-    next = if char == ?\r, do: crlf_end(state, pos), else: pos + 1
+  defp delimiter(?\r, state, pos, quote, true, acc) do
+    next = crlf_end(state, pos)
     content(state, next, quote, true, ["\n" | acc])
   end
 

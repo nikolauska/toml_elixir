@@ -40,6 +40,16 @@ defmodule TomlElixir.DecodeErrorTest do
     assert location("x = {a = 1  b = 2}") == {"Expected }", 1, 13, 12}
   end
 
+  test "multiline strings preserve line feeds and quotes across normalized segments" do
+    for quote <- ["\"", "'"] do
+      delimiter = String.duplicate(quote, 3)
+      pair = quote <> quote
+      content = "one\n\ntwo" <> pair <> "three\r\nfour\n" <> quote <> "five" <> pair
+      source = "x = " <> delimiter <> "\n" <> content <> delimiter
+      assert TomlElixir.decode!(source) == %{"x" => String.replace(content, "\r\n", "\n")}
+    end
+  end
+
   test "distinguishes control characters in basic and literal strings" do
     assert location("a = \"x\0\"") == {"Control character in string", 1, 7, 6}
     assert location("a = 'x\0'") == {"Control character in literal string", 1, 7, 6}
