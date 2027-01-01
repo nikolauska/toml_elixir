@@ -27,7 +27,8 @@ defmodule TomlElixir.DecodeKeysTest do
       assert {decoded_key, literal, basic} == {key, value, value}
 
       for binary <- [decoded_key, literal, basic] do
-        assert :binary.referenced_byte_size(binary) == byte_size(binary)
+        # OTP 27 can reserve 64 bytes for an 8-byte value without retaining the source.
+        assert :binary.referenced_byte_size(binary) < byte_size(source)
       end
     end
   end
